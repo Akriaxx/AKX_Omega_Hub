@@ -290,17 +290,36 @@ assert(not GM:RunMacro("mod speed 2\nn s 3") and #sent == before, "une ligne en 
 -- Chaque recette (et chaque option) produit des commandes conformes à la doc
 local recipeChecks = 0
 for _, recipe in ipairs(GM.SlotRecipes) do
-    assert(#recipe.fields <= 1, "une saisie au plus par recette : " .. recipe.key)
+    -- Au plus une saisie libre, suivie au besoin d'un choix en boutons (« Auras » : ID, puis Joueur / PNJ)
+    local typed, picks = 0, 0
+    for _, f in ipairs(recipe.fields) do
+        if f.kind == "pick" then picks = picks + 1 else typed = typed + 1 end
+    end
+    assert(typed <= 1 and picks <= 1, "une saisie et un choix au plus par recette : " .. recipe.key)
     if not recipe.free then
-        local field = recipe.fields[1]
+        -- Toutes les combinaisons : chaque option de choix, avec un exemple de saisie
         local samples = { {} }
-        if field and field.kind == "pick" then
-            assert(#field.options <= 12, "12 choix au plus : " .. recipe.key)
-            samples = {}
-            for _, o in ipairs(field.options) do samples[#samples + 1] = { [field.key] = o.value } end
-        elseif field then
-            samples = { { [field.key] = field.kind == "text" and "Hurlevent" or "301895" } }
+        for _, f in ipairs(recipe.fields) do
+            local nextSamples = {}
+            local values = {}
+            if f.kind == "pick" then
+                assert(#f.options <= 12, "12 choix au plus : " .. recipe.key)
+                for _, o in ipairs(f.options) do values[#values + 1] = o.value end
+            else
+                values[1] = f.kind == "text" and "Hurlevent" or "301895"
+            end
+            for _, sample in ipairs(samples) do
+                for _, v in ipairs(values) do
+                    local copy = {}
+                    for k, x in pairs(sample) do copy[k] = x end
+                    copy[f.key] = v
+                    nextSamples[#nextSamples + 1] = copy
+                end
+            end
+            samples = nextSamples
         end
+        local field
+        for _, f in ipairs(recipe.fields) do if f.kind ~= "pick" then field = f end end
         for _, values in ipairs(samples) do
             local built, err = GM.BuildRecipe(recipe, values)
             assert(built, recipe.key .. " : " .. tostring(err))
@@ -316,18 +335,21 @@ for _, recipe in ipairs(GM.SlotRecipes) do
             end
         end
         -- Saisie manquante ou invalide : message clair, rien de construit
-        if field and field.kind ~= "pick" and not field.default then
+        if field and not field.default then
             local built, err = GM.BuildRecipe(recipe, {})
             assert(not built and err:find(field.label, 1, true), recipe.key)
         end
     end
 end
 assert(recipeChecks > 30)
--- Aura de PNJ : exactement la macro voulue (.n se aur / .n se una…)
-local npcBuilt = GM.BuildRecipe(GM.RecipeByKey.npcaura, { id = "301895" })
+-- Recette « Auras » sur un PNJ : exactement la macro voulue (.n se aur / .n se una…)
+local npcBuilt = GM.BuildRecipe(GM.RecipeByKey.aura, { id = "301895", cible = "pnj" })
 assert(npcBuilt.mode == "alt" and npcBuilt.cmds == "npc set aura 301895" and npcBuilt.second == "npc set unaura 301895")
 assert(R(npcBuilt.cmds).short == "n se aur 301895", R(npcBuilt.cmds).short)
-assert(not GM.BuildRecipe(GM.RecipeByKey.npcaura, { id = "12a" }))
+local selfBuilt = GM.BuildRecipe(GM.RecipeByKey.aura, { id = "301895" })
+assert(selfBuilt.cmds == "aura 301895" and selfBuilt.second == "unaura 301895", "Joueur par défaut")
+assert(not GM.BuildRecipe(GM.RecipeByKey.aura, { id = "12a", cible = "pnj" }))
+assert(not GM.RecipeByKey.npcaura, "anciennes recettes d'aura fusionnées dans « Auras »")
 
 -- Chaque bouton du catalogue : commande ET nombre d'arguments conformes à la doc
 -- (exception : la doc annonce #guid obligatoire pour .gobject delete, mais la
@@ -380,20 +402,24 @@ GM:SwapSlots(1, 2); assert(cfg.slots[1].cmds == "mod speed 20" and cfg.slots[2].
 local free = GM:FirstFreeSlot(); assert(free == 7, tostring(free))
 GM.barButtons[free]:Click()
 local ed = GM.macroEditor
-assert(ed:IsShown() and ed.index == free and ed.recipe.key == "npcaura", "recette par défaut : Aura de PNJ")
+assert(ed:IsShown() and ed.index == free and ed.recipe.key == "aura", "recette par défaut : Auras")
 assert(ed.fieldBox:IsShown() and ed.worst == "error", "ID à saisir")
+assert(ed.pickButtons[1].value == "joueur" and ed.pickButtons[2].value == "pnj", "choix Joueur / PNJ sous l'ID")
 ed.fieldBox:Type("1234")
 assert(ed.worst == "ok" and ed.labelBox.text == "Flamme" and ed.iconBox.text == "1", "libellé et icône repris du sort")
-assert(ed.report.text:find("Alt %+ clic") and ed.report.text:find(".n se aur 1234", 1, true), ed.report.text)
+assert(ed.report.text:find("Alt %+ clic"), ed.report.text)
+ed.pickButtons[2]:Click()
+assert(ed.report.text:find(".n se aur 1234", 1, true), ed.report.text)
 ed.saveBtn:Click()
 local s7 = cfg.slots[free]
-assert(not ed:IsShown() and s7.recipe == "npcaura" and s7.params.id == "1234" and s7.cmdsAlt == "npc set unaura 1234")
+assert(not ed:IsShown() and s7.recipe == "aura" and s7.params.id == "1234" and s7.params.cible == "pnj"
+    and s7.cmdsAlt == "npc set unaura 1234")
 GM.barButtons[free]:Click(); assert(last() == S("npc set aura 1234"), last())
 altDown = true; GM.barButtons[free]:Click(); altDown = false
 assert(last() == S("npc set unaura 1234"), last())
--- Rouvrir : même recette, ID déjà rempli ; changer l'ID suffit
+-- Rouvrir : même recette, ID et cible déjà remplis ; changer l'ID suffit
 GM.barButtons[free]:Click("RightButton")
-assert(ed.recipe.key == "npcaura" and ed.fieldBox.text == "1234")
+assert(ed.recipe.key == "aura" and ed.fieldBox.text == "1234")
 ed.fieldBox:Type("301895"); assert(ed.labelBox.text == "Sort 301895", "libellé automatique suivi")
 ed.labelBox:Type("Mon aura"); ed.fieldBox:Type("301896"); assert(ed.labelBox.text == "Mon aura", "libellé choisi conservé")
 ed.saveBtn:Click(); assert(cfg.slots[free].label == "Mon aura" and cfg.slots[free].cmds == "npc set aura 301896")
@@ -401,9 +427,15 @@ ed.saveBtn:Click(); assert(cfg.slots[free].label == "Mon aura" and cfg.slots[fre
 local nextFree = GM:FirstFreeSlot()
 GM.barButtons[free]:Click("RightButton")
 ed.saveNextBtn:Click()
-assert(ed:IsShown() and ed.index == nextFree and ed.recipe.key == "npcaura" and ed.fieldBox.text == "")
-ed.fieldBox:Type("555"); ed.saveBtn:Click()
-assert(cfg.slots[nextFree].cmds == "npc set aura 555")
+assert(ed:IsShown() and ed.index == nextFree and ed.recipe.key == "aura" and ed.fieldBox.text == "")
+ed.fieldBox:Type("555"); ed.pickButtons[1]:Click(); ed.saveBtn:Click()
+assert(cfg.slots[nextFree].cmds == "aura 555" and cfg.slots[nextFree].cmdsAlt == "unaura 555", "sur le joueur")
+-- Ancienne case « Aura de PNJ » : se rouvre dans « Auras », cible PNJ
+cfg.slots[nextFree] = { label = "Ancienne", cmds = "npc set aura 777", cmdsAlt = "npc set unaura 777",
+    recipe = "npcaura", params = { id = "777" } }
+GM.barButtons[nextFree]:Click("RightButton")
+assert(ed.recipe.key == "aura" and ed.fieldBox.text == "777" and ed.report.text:find(".n se aur 777", 1, true), "ancienne recette relue")
+ed:Hide()
 GM:SetSlot(nextFree, "", "", "")
 -- Recette à choix : un clic, rien à taper
 GM.barButtons[free]:Click("RightButton")
@@ -549,9 +581,12 @@ for _, who in ipairs({ "self", "target", "npc" }) do
 end
 GM:ApplyAura(bankList[2], false); assert(last() == S("npc set aura 301895"))
 GM:ApplyAura(bankList[2], true);  assert(last() == S("npc set unaura 301895"))
--- Vers la barre : PNJ = clic / Alt ; moi = interrupteur
+-- Vers la barre (recette « Auras ») : clic = poser, Alt + clic = retirer, sur le PNJ ou sur le joueur
 local pi = GM:AuraToBar(bankList[2]); assert(cfg.slots[pi].cmdsAlt == "npc set unaura 301895" and cfg.slots[pi].cmds == "npc set aura 301895")
-local si = GM:AuraToBar(bankList[1]); assert(GM.SlotMode(cfg.slots[si]) == "toggle" and cfg.slots[si].label == "Flammes de test" and cfg.slots[si].icon == "1")
+assert(cfg.slots[pi].recipe == "aura" and cfg.slots[pi].params.cible == "pnj")
+local si = GM:AuraToBar(bankList[1])
+assert(GM.SlotMode(cfg.slots[si]) == "alt" and cfg.slots[si].cmds == "aura 1234" and cfg.slots[si].cmdsAlt == "unaura 1234")
+assert(cfg.slots[si].params.cible == "joueur" and cfg.slots[si].label == "Flammes de test" and cfg.slots[si].icon == "1")
 -- Fenêtre
 SlashCmdList.OMEGAGMMASTER("auras"); assert(GMMasterAuraBank:IsShown())
 local bankUI = GMMasterAuraBank
