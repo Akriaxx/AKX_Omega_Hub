@@ -5,4 +5,4 @@
 --  dans Omega_Speak.lua, en bas du fichier).
 -- ============================================================
 
-OMEGA_SPEAK_VERSION = "1.0.0"
+OMEGA_SPEAK_VERSION = "2.0.0"

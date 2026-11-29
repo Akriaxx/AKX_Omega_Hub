@@ -85,7 +85,7 @@ OmegaHub = { _startingUp = true, Print = noop,
 SlashCmdList = {}
 
 dofile("UI/UI.lua")
-for _, file in ipairs({ "Version", "Abbrev.generated", "AuraVisuals.generated", "EmoteAnimations.generated", "CreatureDisplays.generated", "Commands", "Core", "Macros", "UI_Panel", "UI_Bar", "UI_AuraBank", "UI_AuraPreview", "UI_Display", "UI_Home" }) do dofile("Modules/GMMaster/" .. file .. ".lua") end
+for _, file in ipairs({ "Version", "Abbrev.generated", "AuraVisuals.generated", "EmoteAnimations.generated", "CreatureDisplays.generated", "ObjectFiles.generated", "Commands", "Core", "Macros", "UI_Panel", "UI_Bar", "UI_AuraBank", "UI_AuraPreview", "UI_Display", "UI_Home" }) do dofile("Modules/GMMaster/" .. file .. ".lua") end
 for _, f in ipairs(frames) do
     if f.events.PLAYER_LOGIN then f.scripts.OnEvent(f, "PLAYER_LOGIN") end
 end
@@ -577,6 +577,20 @@ assert(cfg.slots[ci].cmds == "npc cast 1234" and cfg.slots[ci].cmdsAlt == "npc c
 bankUI.tabs.emote:Click(); bankUI.idBox:Type("10"); bankUI.addBtn:Click()
 bankUI.rows[1].apply:Click(); assert(last() == S("npc emote 10"))
 bankUI.rows[1].remove:Click(); assert(last() == S("npc emote 10 repeat"))
+-- Noms d'émotes (Emotes.db2) et recherche par nom, en anglais ou en français
+assert(GM.EmoteName(21) == "Applaud" and GM.EmoteName(3) == "Wave", "nom ponctuel, (DNR) retiré")
+assert(GM.EmoteName(28) == "Work sheathed · boucle" and GM.EmoteName(99999999) == nil, "état en boucle")
+assert(GM.EmoteAnimations[599] == 136, "nom avec virgule : colonnes CSV intactes")
+assert(bankUI.rows[1].text.text:find("Dance · boucle", 1, true), "favori sans note : nom du jeu")
+bankUI.idBox:Type("applaudir")
+assert(bankUI.rows[1].entry.id == 21 and bankUI.rows[2].entry.id == 253, "recherche française")
+bankUI.rows[1].apply:Click(); assert(last() == S("npc emote 21"), "résultat jouable")
+bankUI.rows[2].hover.scripts.OnMouseUp(bankUI.rows[2].hover, "LeftButton"); bankUI.addBtn:Click()
+assert(GM.EnsureNpcActionBank("emote")[1].id == 253 and not bankUI.searchQuery, "ajout depuis la recherche")
+bankUI.idBox:Type("dance"); assert(bankUI.rows[1].entry.id == 10, "recherche anglaise")
+bankUI.idBox:Type("forge"); assert(bankUI.rows[1].entry.id == 613, "forge -> smith")
+bankUI.idBox:Type("28"); assert(not bankUI.searchQuery, "un nombre reste un ID")
+bankUI.idBox:Type("")
 bankUI.tabs.anim:Click(); bankUI.idBox:Type("145"); bankUI.testBtn:Click()
 assert(last() == S("modify anim 145"))
 bankUI.tabs.aura:Click(); assert(bankUI.previewColumn:IsShown() and #bankList == 2)
@@ -686,27 +700,44 @@ pv.raceButtons[1]:Click(); n = #races; pv.replayBtn:Click(); assert(#races == n)
 -- ── Displays ─────────────────────────────────────────────────────────────
 do
     local dw = GMMasterDisplay
-    -- Objets : recherche du client Epsilon, filtrée par extension et par mots
+    -- Objets : catalogue du serveur (lu en entier) fusionné avec les
+    -- fichiers du client, filtré par extension et par mots
     local gods = {
-        { name = "world/generic/door_wood01.m2", fileid = 11, displayid = 101 },
-        { name = "world/generic/door_iron.m2", fileid = 12, displayid = 102 },
-        { name = "world/wmo/dungeon/door_hall.wmo", fileid = 13, displayid = 103 },
-        { name = "eps_secret/door_wood_big.m2", fileid = 14, displayid = 104 },
-        { name = "alphabet_morpheus_door.m2", fileid = 15, displayid = 105 },
+        { name = "world/generic/zzq_door_wood01.m2", fileid = 11, displayid = 101 },
+        { name = "world/generic/ZZQ_Door_Iron.m2", fileid = 12, displayid = 102 },
+        { name = "world/wmo/dungeon/zzq_door_hall.wmo", fileid = 13, displayid = 103 },
+        { name = "eps_secret/zzq_door_wood_big.m2", fileid = 14, displayid = 104 },
+        { name = "alphabet_morpheus_zzq_door.m2", fileid = 15, displayid = 105 },
+        { name = "world/generic/zzq_door_wood01.m2", fileid = 11, displayid = 106 },
+        { name = "world/expansion07/doodads/human/8hu_kultiras_barrel02.m2", fileid = 1602490, displayid = 777 },
     }
-    local searched
     C_Epsilon = {
-        GODI_Search = function(q) searched = q; local n = 0; for _, g in ipairs(gods) do if g.name:find(q, 1, true) then n = n + 1 end end; return n end,
-        GODI_RetrieveSearch = function(i) local n = -1; for _, g in ipairs(gods) do if g.name:find(searched, 1, true) then n = n + 1; if n == i then return { name = g.name, fileid = g.fileid, displayid = g.displayid } end end end end,
+        GODI_Count = function() return #gods end,
+        GODI_Get = function(i) local g = gods[i + 1]; return g and { name = g.name, fileid = g.fileid, displayid = g.displayid } end,
     }
     SlashCmdList.OMEGAGMMASTER("display"); assert(dw:IsShown() and dw.kind == "m2")
-    dw.searchBox:SetText("door"); dw:Search()
-    assert(#dw.results == 3, "M2 sans WMO ni objets cassés : " .. #dw.results)
-    assert(dw.results[1].name == "door_iron.m2" and dw.results[3].name == "door_wood_big.m2", "tri, eps_secret -> eps")
-    dw.searchBox:SetText("wood door"); dw:Search()
-    assert(searched == "wood" or searched == "door")
+    assert(GM.ObjectsReady() and GM.ObjectCount() > 90000, "catalogue préparé à l'ouverture")
+    dw.searchBox:SetText("zzq door"); dw:Search()
+    assert(#dw.results == 3, "M2 sans WMO ni objets cassés, un fichier une fois : " .. #dw.results)
+    assert(dw.results[1].name == "ZZQ_Door_Iron.m2" and dw.results[3].name == "zzq_door_wood_big.m2", "tri, eps_secret -> eps")
+    assert(dw.results[2].id == 101, "premier display gardé")
+    dw.searchBox:SetText("zzq_door_iron"); dw:Search(); assert(#dw.results == 1, "majuscules ignorées")
+    dw.searchBox:SetText("wood ZZQ"); dw:Search()
     assert(#dw.results == 2, "tous les mots")
-    dw:SetKind("wmo"); dw.searchBox:SetText("door"); dw:Search()
+    -- Fichiers du jeu sans display : listés une fois, aperçu seulement
+    dw.searchBox:SetText("kultiras_barrel"); dw:Search()
+    local byName = {}
+    for _, e in ipairs(dw.results) do assert(not byName[e.name], "doublon " .. e.name); byName[e.name] = e end
+    assert(byName["8hu_kultiras_barrel01.m2"] and byName["8hu_kultiras_barrel_rack01.m2"], "fichiers du jeu")
+    assert(byName["8hu_kultiras_barrel02.m2"].id == 777 and byName["8hu_kultiras_barrel01.m2"].id == nil, "display du serveur fusionné")
+    for i, row in ipairs(dw.rows) do
+        if row.entry == byName["8hu_kultiras_barrel01.m2"] then
+            row:Click("LeftButton"); assert(dw.selected == row.entry and not dw.actionBtn:IsShown(), "pas de Spawn sans display")
+            assert(row.id.text == "sans display")
+            row:Click("RightButton"); assert(not dw.menu:IsShown(), "pas de menu sans display")
+        end
+    end
+    dw:SetKind("wmo"); dw.searchBox:SetText("zzq door"); dw:Search()
     assert(#dw.results == 1 and dw.results[1].id == 103)
     -- Clic : aperçu ; clic droit > Spawn
     dw.rows[1]:Click("LeftButton"); assert(dw.selected == dw.results[1] and dw.actionBtn.text == "Spawn")
@@ -746,7 +777,7 @@ do
             else cb(true, {}) end
         end
     end } }
-    dw:SetKind("wmo"); dw.searchBox:SetText("door"); dw:Search()
+    dw:SetKind("wmo"); dw.searchBox:SetText("zzq door"); dw:Search()
     assert(not dw.scene:IsShown() and not dw.sceneBg:IsShown() and not dw.sep:IsShown(), "WMO : colonne d'aperçu masquée")
     assert(dw.compact == true, "WMO : fenêtre resserrée sur la liste")
     assert(GMMasterDB.displayWorld.wmo == true and dw.worldToggle.text:find("oui"), "WMO : aperçu en jeu par défaut")
@@ -762,7 +793,7 @@ do
     for _, t in ipairs(epsSent) do assert(t ~= "gobject delete 502") end
     dw.clearBtn:Click(); assert(epsSent[#epsSent] == "gobject delete 503" and dw.world.guid == nil)
     -- M2 : désactivé par défaut, la 3D reste
-    dw:SetKind("m2"); dw.searchBox:SetText("door"); dw:Search()
+    dw:SetKind("m2"); dw.searchBox:SetText("zzq door"); dw:Search()
     assert(dw.scene:IsShown() and dw.sep:IsShown() and not dw.compact and dw.worldToggle.text:find("non"))
     local n = #epsSent; dw.rows[1]:Click("LeftButton"); assert(#epsSent == n)
     dw.worldToggle:Click(); assert(dw.world.guid == 504 and epsSent[#epsSent] == "gobject move 504 forwards 15")
@@ -770,10 +801,16 @@ do
     dw:Show(); dw.worldToggle:Click()
     dw:SetKind("npc"); assert(not dw.worldToggle:IsShown())
     EpsilonLib = nil
-    -- Sans client Epsilon : message, pas d'erreur
+    -- Fichier sans display et aperçu en jeu : rien n'est posé
+    dw.searchBox:SetText("8hu_kultiras_barrel01_open"); dw:SetKind("m2")
+    dw.worldToggle:Click(); assert(GMMasterDB.displayWorld.m2 == true)
+    n = #epsSent
+    dw.rows[1]:Click("LeftButton"); assert(#epsSent == n and dw.world.status:find("Sans display"), "pas de pose sans display")
+    dw.worldToggle:Click()
+    -- Le catalogue préparé reste, même sans client Epsilon ensuite
     C_Epsilon = nil
-    dw:SetKind("m2"); dw.searchBox:SetText("door"); dw:Search()
-    assert(#dw.results == 0 and dw.hint.text:find("Epsilon"))
+    dw:SetKind("m2"); dw.searchBox:SetText("zzq door"); dw:Search()
+    assert(#dw.results == 3)
     SlashCmdList.OMEGAGMMASTER("pnj"); assert(dw.kind == "npc")
     dw:Hide()
 end

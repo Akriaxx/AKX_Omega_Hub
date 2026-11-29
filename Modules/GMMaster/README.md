@@ -90,7 +90,7 @@ Les onglets **Émotes**, **Animations** et **Casts** conservent chacun jusqu'à 
 La colonne de droite de la banque montre un modèle 3D sur lequel l'aura, l'émote, l'animation ou les visuels du cast se jouent aussitôt, sans rien envoyer au serveur :
 
 - **Saisir un ID** dans le champ « ID du sort » : l'aura se joue dès que la frappe s'arrête. **Cliquer une aura de la liste** la joue aussi (la ligne est alors surlignée).
-- Dans **Émotes**, taper `1` affiche immédiatement l'émote sur la poupée et la répète en boucle tant que cet aperçu est sélectionné. L'ID d'émote est converti en ID d'animation du client (par exemple, émote `1` → animation `60`). Une émote sans animation connue est signalée. Dans **Animations**, l'ID saisi est joué directement. Dans **Casts**, les kits d'incantation et d'impact connus se jouent sur la poupée ; les sorts propres au serveur peuvent ne rien afficher.
+- Dans **Émotes**, taper `1` affiche immédiatement l'émote sur la poupée et la répète en boucle tant que cet aperçu est sélectionné. L'ID d'émote est converti en ID d'animation du client (par exemple, émote `1` → animation `60`). Une émote sans animation connue est signalée. Les émotes portent leur nom interne du jeu (`Emotes.db2`, par exemple « Applaud » ou « Dance · boucle » pour les états en boucle) : taper un mot au lieu d'un ID cherche dans ces noms, en anglais ou avec un mot français courant (`danse`, `applaudir`, `forge`, `assis`…). Les résultats se testent, se répètent ou s'envoient sur la barre directement, et un clic puis **Ajouter** les met en favori. Dans **Animations**, l'ID saisi est joué directement. Dans **Casts**, les kits d'incantation et d'impact connus se jouent sur la poupée ; les sorts propres au serveur peuvent ne rien afficher.
 - **Race** : menu déroulant avec les 23 races jouables, plus *Mon personnage* (votre apparence et votre tenue). **Homme / Femme** à côté. Certaines auras ne s'accrochent qu'à certains squelettes : changer de race rejoue l'aura sur le nouveau modèle.
 - **Tenue** : *non* montre le modèle de base, sans équipement (le plus lisible) ; *oui* habille la race choisie avec votre tenue actuelle.
 - **Rejouer** recharge le modèle et rejoue l'aura, effets ponctuels compris. **Face** remet le modèle de face, au centre. Sur le modèle : **clic droit** glissé pour le faire tourner, **clic gauche** glissé pour le déplacer dans sa case, **molette** pour zoomer.
@@ -106,7 +106,7 @@ Un modèle ne sait pas jouer un sort, seulement des kits visuels, et le client n
 node Modules/GMMaster/Tools/build-auravisuals.js <dossier des CSV>
 ```
 
-La correspondance émote → animation vient de `Emotes.csv` du même client et se régénère avec :
+La correspondance émote → animation, ainsi que les noms d'émotes, viennent de `Emotes.csv` du même client et se régénère avec :
 
 ```
 node Modules/GMMaster/Tools/build-emoteanimations.js <Emotes.csv>
@@ -116,7 +116,7 @@ node Modules/GMMaster/Tools/build-emoteanimations.js <Emotes.csv>
 
 `/gmm display`, ou la tuile « Displays » de l'accueil. Trois onglets : **M2**, **WMO** et **PNJ**. On tape un nom (`door`, ou plusieurs mots : `chair void`, tous doivent y figurer), la liste se remplit ; un clic affiche le résultat dans l'aperçu à droite, les **flèches haut / bas** passent au résultat précédent / suivant (la banque MJ fait de même), un clic droit ouvre le menu :
 
-- **M2 / WMO** : *Spawn* (`.gobject spawn <display>`). La recherche passe par le client Epsilon (`C_Epsilon.GODI_Search`), qui connaît les displays du jeu **et** ceux ajoutés par le serveur (`eps_…`). Les objets connus pour faire planter le client à l'affichage (`alphabet_morpheus`…) sont écartés, comme dans Epsilon_Viewer. Pas d'aperçu 3D pour les WMO : le client 9.2.7 plante s'il doit en afficher un dans une fenêtre (vérifié en jeu, et EpsilonLib s'en protège aussi). *Spawn* pour le voir en jeu.
+- **M2 / WMO** : *Spawn* (`.gobject spawn <display>`). À la première ouverture, la fenêtre prépare un catalogue (progression affichée) qui fusionne **tous** les `.m2` et `.wmo` du client 9.2.7 (91 731 M2, 8 845 WMO, `ObjectFiles.generated.lua`) et le catalogue du serveur lu en entier (`C_Epsilon.GODI_Get` : displays du jeu et ceux ajoutés par Epsilon, `eps_…`). Un même fichier n'apparaît qu'une fois ; s'il a un display, il le garde. La recherche ne tient pas compte des majuscules. Un fichier du jeu **sans display** côté serveur s'affiche (« sans display ») et se voit en 3D, mais ne peut pas être posé : ni *Spawn*, ni aperçu en jeu. Les objets connus pour faire planter le client à l'affichage (`alphabet_morpheus`…) sont écartés, comme dans Epsilon_Viewer. Pas d'aperçu 3D pour les WMO : le client 9.2.7 plante s'il doit en afficher un dans une fenêtre (vérifié en jeu, et EpsilonLib s'en protège aussi). *Spawn* pour le voir en jeu.
 - **Aperçu en jeu** (M2 et WMO, bouton sous l'aperçu) : chaque objet choisi, au clic ou aux flèches, est posé devant vous à la distance réglée (10 par défaut) ; en choisir un autre retire le précédent. *Garder* le laisse en place, *Retirer* l'enlève, fermer la fenêtre ou changer d'onglet le retire aussi. Activé par défaut pour les WMO (l'onglet n'a alors plus de zone 3D), désactivé pour les M2. Passe par EpsilonLib pour connaître le GUID de l'objet posé.
 - **PNJ** : *Morph* (`.morph <display>`) et *Démorph*. Tous les displays de créatures du client 9.2.7 (88 003), cherchables par nom de modèle, par nom du PNJ qui les porte (anglais ou français) ou par numéro. Un numéro inconnu du client (display ajouté par le serveur) reste proposé tel quel.
 
@@ -124,6 +124,12 @@ Les PNJ viennent de la table `Creature` du client, qui n'en connaît qu'une part
 
 ```
 node Modules/GMMaster/Tools/build-creaturedisplays.js <dossier des CSV>
+```
+
+Les fichiers d'objets du client sont dans `ObjectFiles.generated.lua` (M2 : table `ModelFileData` ; WMO : WMO racine de la listfile) :
+
+```
+node Modules/GMMaster/Tools/build-objectfiles.js <dossier de ModelFileData.csv> <listfile.csv>
 ```
 
 ## Commandes abrégées et vérifiées

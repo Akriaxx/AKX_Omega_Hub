@@ -557,7 +557,7 @@ grip:SetScript("OnLeave", HideTooltip)
 -- ── Réglages ──────────────────────────────────────────────────────────────
 
 local settings = CreateFrame("Frame", "GMMasterBarSettings", UIParent, "BackdropTemplate")
-settings:SetSize(250, 296)
+settings:SetSize(250, 354)
 settings:SetFrameStrata("DIALOG")
 settings:SetClampedToScreen(true)
 settings:EnableMouse(true)
@@ -575,6 +575,67 @@ do
     t:SetText("Barre MJ — réglages")
     UI.ApplyTitle(t)
     UI.CreateCloseButton(settings, function() settings:Hide() end)
+end
+
+-- Profil de barre (26 novembre 2026) : chaque personnage a le sien ; ◀ ▶
+-- changent de profil, « Nouveau » en crée un vide à son nom, « Copier »
+-- duplique le profil courant, « Supprimer » l'efface (jamais le dernier).
+do
+    local fs = settings:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    fs:SetPoint("TOPLEFT", 16, -40)
+    fs:SetText("Profil")
+    UI.ApplyLabel(fs)
+    local prec = UI.CreatePanelButton(settings, 22, 20, "<")
+    prec:SetPoint("TOPLEFT", 62, -36)
+    local nom = settings:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    nom:SetPoint("LEFT", prec, "RIGHT", 2, 0)
+    nom:SetWidth(118)
+    nom:SetJustifyH("CENTER")
+    nom:SetWordWrap(false)
+    UI.ApplyBodyText(nom)
+    local suiv = UI.CreatePanelButton(settings, 22, 20, ">")
+    suiv:SetPoint("LEFT", prec, "RIGHT", 122, 0)
+    local function Tourner(sens)
+        local noms = GM.BarProfileNames()
+        local courant = GM.BarProfileName()
+        local i = 1
+        for k, n in ipairs(noms) do if n == courant then i = k end end
+        i = ((i - 1 + sens) % #noms) + 1
+        GM:UseBarProfile(noms[i])
+        ApplyPosition()
+    end
+    prec:SetScript("OnClick", function() Tourner(-1) end)
+    suiv:SetScript("OnClick", function() Tourner(1) end)
+    local nouveau = UI.CreatePanelButton(settings, 70, 22, "Nouveau")
+    nouveau:SetPoint("TOPLEFT", 16, -62)
+    nouveau:SetScript("OnClick", function() GM:NewBarProfile(false); ApplyPosition() end)
+    nouveau:SetScript("OnEnter", function(self) ShowTooltip(self, { "Nouveau profil",
+        "Une barre vide, au nom de ce personnage.", "Les autres profils ne changent pas." }) end)
+    nouveau:SetScript("OnLeave", HideTooltip)
+    local copier = UI.CreatePanelButton(settings, 70, 22, "Copier")
+    copier:SetPoint("LEFT", nouveau, "RIGHT", 4, 0)
+    copier:SetScript("OnClick", function() GM:NewBarProfile(true); ApplyPosition() end)
+    copier:SetScript("OnEnter", function(self) ShowTooltip(self, { "Copier le profil",
+        "Un nouveau profil, copie de celui-ci, pour ce personnage." }) end)
+    copier:SetScript("OnLeave", HideTooltip)
+    local supprimer = UI.CreatePanelButton(settings, 70, 22, "Supprimer")
+    supprimer:SetPoint("LEFT", copier, "RIGHT", 4, 0)
+    supprimer:SetScript("OnClick", function(self)
+        local now = GetTime and GetTime() or 0
+        if self.armed and now - self.armed < 3 then
+            self.armed = nil
+            self:SetText("Supprimer")
+            GM:DeleteBarProfile()
+            ApplyPosition()
+        else
+            self.armed = now
+            self:SetText("|cffdd5555Sûr ?|r")
+        end
+    end)
+    supprimer:SetScript("OnEnter", function(self) ShowTooltip(self, { "Supprimer ce profil",
+        "Cliquer deux fois. Les personnages qui l'utilisaient reviennent à « Défaut »." }) end)
+    supprimer:SetScript("OnLeave", HideTooltip)
+    settings.profil = { nom = nom, supprimer = supprimer }
 end
 
 settings.steppers = {}
@@ -596,10 +657,10 @@ local function Stepper(y, key, label, step)
     plus:SetScript("OnClick", function() GM:SetBarOption(key, GM.EnsureBar()[key] + step) end)
     settings.steppers[key] = { value = value, minus = minus, plus = plus }
 end
-Stepper(-40, "cols", "Colonnes", 1)
-Stepper(-66, "rows", "Lignes", 1)
-Stepper(-92, "size", "Taille des cases", 2)
-Stepper(-118, "gap", "Espacement", 1)
+Stepper(-98, "cols", "Colonnes", 1)
+Stepper(-124, "rows", "Lignes", 1)
+Stepper(-150, "size", "Taille des cases", 2)
+Stepper(-176, "gap", "Espacement", 1)
 
 local function Check(y, key, label)
     local cb, lbl = UI.CreateStyledCheckbox(settings, label)
@@ -608,18 +669,18 @@ local function Check(y, key, label)
     cb:SetScript("OnClick", function(self) GM:SetBarOption(key, self:GetChecked() and true or false) end)
     return cb
 end
-settings.lock   = Check(-150, "locked", "Verrouiller la barre")
-settings.labels = Check(-176, "labels", "Libellés sur les icônes")
+settings.lock   = Check(-208, "locked", "Verrouiller la barre")
+settings.labels = Check(-234, "labels", "Libellés sur les icônes")
 
 local openPanel = UI.CreatePanelButton(settings, 106, 22, "GM Master")
-openPanel:SetPoint("TOPLEFT", 16, -206)
+openPanel:SetPoint("TOPLEFT", 16, -264)
 openPanel:SetScript("OnClick", function() if GMMasterPanel then GMMasterPanel:Show() end end)
 local openBank = UI.CreatePanelButton(settings, 106, 22, "Banque MJ")
 openBank:SetPoint("LEFT", openPanel, "RIGHT", 6, 0)
 openBank:SetScript("OnClick", function() if GM.ToggleAuraBank then GM:ToggleAuraBank(true) end end)
 
 local hideBar = UI.CreatePanelButton(settings, 106, 22, "Masquer")
-hideBar:SetPoint("TOPLEFT", 16, -234)
+hideBar:SetPoint("TOPLEFT", 16, -292)
 hideBar:SetScript("OnClick", function() settings:Hide(); GM:ToggleBar(false) end)
 hideBar:SetScript("OnEnter", function(self) ShowTooltip(self, { "Masquer la barre", "/gmm barre pour la réafficher." }) end)
 hideBar:SetScript("OnLeave", HideTooltip)
@@ -629,7 +690,7 @@ resetPos:SetPoint("LEFT", hideBar, "RIGHT", 6, 0)
 resetPos:SetScript("OnClick", function() GM.EnsureBar().point = nil; ApplyPosition() end)
 
 local clearAll = UI.CreatePanelButton(settings, 218, 22, "Vider toutes les cases")
-clearAll:SetPoint("TOPLEFT", 16, -262)
+clearAll:SetPoint("TOPLEFT", 16, -320)
 clearAll:SetScript("OnClick", function(self)
     local now = GetTime and GetTime() or 0
     if self.armed and now - self.armed < 3 then
@@ -651,11 +712,14 @@ local function RefreshSettings()
     end
     settings.lock:SetChecked(cfg.locked)
     settings.labels:SetChecked(cfg.labels)
+    settings.profil.nom:SetText(GM.BarProfileName())
 end
 
 settings:SetScript("OnShow", function()
     clearAll.armed = nil
     clearAll:SetText("Vider toutes les cases")
+    settings.profil.supprimer.armed = nil
+    settings.profil.supprimer:SetText("Supprimer")
     RefreshSettings()
 end)
 
@@ -782,6 +846,30 @@ for i = 1, PICK_MAX do
     editor.pickButtons[i] = b
 end
 
+-- Le choix sous une saisie (recette « Auras » : l'ID, puis « Sur : Joueur /
+-- PNJ ») : son libellé à gauche, les boutons alignés sur la saisie.
+local pickLabel = Text(X, -150)
+local function PlacerChoix(sousSaisie)
+    for i, b in ipairs(editor.pickButtons) do
+        b:ClearAllPoints()
+        if sousSaisie then
+            b:SetWidth(96)
+            b:SetPoint("TOPLEFT", X + 110 + (i - 1) * 102, -144)
+        else
+            local col, row = (i - 1) % PICK_COLS, math.floor((i - 1) / PICK_COLS)
+            b:SetWidth(PICK_W)
+            b:SetPoint("TOPLEFT", X + col * (PICK_W + 6), -132 - row * 30)
+        end
+    end
+end
+
+local function SaisieDe(recipe)
+    for _, f in ipairs(recipe.fields) do if f.kind ~= "pick" then return f end end
+end
+local function ChoixDe(recipe)
+    for _, f in ipairs(recipe.fields) do if f.kind == "pick" then return f end end
+end
+
 -- Commande libre : type + deux zones de saisie de taille fixe
 local function CommandBox(h)
     local box = CreateFrame("Frame", nil, editor)
@@ -886,6 +974,38 @@ local function Values()
     return editor.values[key]
 end
 
+-- La recette « Auras » ouvre la banque d'auras (/gmm auras, avec son aperçu)
+-- collée à droite de l'éditeur : cliquer une aura remplit l'ID de la case
+-- (GM.AuraPickCallback, appelé par la banque). Une banque ouverte par
+-- l'éditeur se referme avec lui ou quand on change de recette.
+local banqueParEditeur = false
+local function AccrocherBanque(actif)
+    local bank = GMMasterAuraBank
+    if not bank then return end
+    if actif then
+        GM.AuraPickCallback = function(id)
+            if not (editor:IsShown() and editor.recipe and editor.recipe.key == "aura") then return end
+            Values().id = tostring(id)
+            fieldBox:SetText(tostring(id))
+            editor:Validate()
+        end
+        if not bank:IsShown() then
+            bank.kind = "aura"
+            bank:ClearAllPoints()
+            bank:SetPoint("TOPLEFT", editor, "TOPRIGHT", 6, 0)
+            GM:ToggleAuraBank(true)
+            banqueParEditeur = true
+        end
+    else
+        GM.AuraPickCallback = nil
+        if banqueParEditeur then
+            banqueParEditeur = false
+            bank:Hide()
+        end
+    end
+end
+editor:HookScript("OnHide", function() AccrocherBanque(false) end)
+
 local FREE_TEXT = {
     simple = { first = "Commandes" },
     toggle = { first = "Pour activer", second = "Pour désactiver  |cff888888(facultatif avec [on/off])|r" },
@@ -987,25 +1107,35 @@ local function RenderRecipe()
     modeBtn:SetShown(free); freeHint:SetShown(free); box1Label:SetShown(free); box1:SetShown(free)
     if free then ApplyMode(editor.mode) else box2Label:Hide(); box2:Hide() end
 
-    local field = recipe.fields[1]
-    local isPick = field and field.kind == "pick"
-    fieldLabel:SetShown(field ~= nil and not free)
-    fieldLabel:SetText(field and field.label or "")
-    fieldBox:SetShown(field ~= nil and not isPick)
-    spellFS:SetShown(field ~= nil and not isPick)
-    if field and not isPick then
+    -- Une saisie (ID, valeur) et / ou un choix en boutons : la recette
+    -- « Auras » a les deux (l'ID, puis Joueur / PNJ).
+    local field, pickField = SaisieDe(recipe), ChoixDe(recipe)
+    local isPick = field == nil and pickField ~= nil
+    local shownField = field or pickField
+    fieldLabel:SetShown(shownField ~= nil and not free)
+    fieldLabel:SetText(shownField and shownField.label or "")
+    fieldBox:SetShown(field ~= nil)
+    spellFS:SetShown(field ~= nil)
+    if field then
         fieldBox:SetNumeric(field.kind == "id" and not field.spell)
         fieldBox:SetWidth(field.kind == "text" and 260 or 150)
         local v = Values()[field.key]
         if v == nil then v = field.default or ""; Values()[field.key] = v end
         fieldBox:SetText(v)
     end
+    if pickField and Values()[pickField.key] == nil and pickField.default then
+        Values()[pickField.key] = pickField.default
+    end
+    pickLabel:SetShown(field ~= nil and pickField ~= nil)
+    pickLabel:SetText(pickField and pickField.label or "")
+    PlacerChoix(field ~= nil and pickField ~= nil)
+    AccrocherBanque(recipe.key == "aura")
     for i, b in ipairs(editor.pickButtons) do
-        local opt = isPick and field.options[i]
+        local opt = pickField and pickField.options[i]
         b.value = opt and opt.value or nil
         if opt then
             b:SetText(opt.label)
-            b.sel:SetShown(Values()[field.key] == opt.value)
+            b.sel:SetShown(Values()[pickField.key] == opt.value)
             b:Show()
         else
             b:Hide()
@@ -1029,7 +1159,7 @@ for key, btn in pairs(editor.navButtons) do
 end
 for _, b in ipairs(editor.pickButtons) do
     b:SetScript("OnClick", function(self)
-        local field = editor.recipe.fields[1]
+        local field = ChoixDe(editor.recipe)
         if not (field and self.value) then return end
         Values()[field.key] = self.value
         RenderRecipe()
@@ -1037,7 +1167,7 @@ for _, b in ipairs(editor.pickButtons) do
 end
 fieldBox:SetScript("OnTextChanged", function(self, user)
     if not user then return end
-    local field = editor.recipe.fields[1]
+    local field = SaisieDe(editor.recipe)
     if field then Values()[field.key] = self:GetText() end
     editor:Validate()
 end)
@@ -1143,6 +1273,12 @@ cancelBtn:SetScript("OnClick", function() editor:Hide() end)
 function OpenEditor(index, keepRecipe)
     editor.index = index
     local slot = GM:GetSlot(index)
+    -- Une case d'aura posée avec les anciennes recettes (Aura de PNJ, sur moi,
+    -- sur ma cible) se rouvre dans « Auras », avec sa cible.
+    if slot and slot.recipe and GM.AURA_CIBLE_ANCIENNE[slot.recipe] then
+        local params = { id = slot.params and slot.params.id, cible = GM.AURA_CIBLE_ANCIENNE[slot.recipe] }
+        slot = setmetatable({ recipe = "aura", params = params }, { __index = slot })
+    end
     edTitle:SetText("Case " .. index .. (slot and "" or "  |cff888888(vide)|r"))
     iconPick:SetShown(OmegaSpell and OmegaSpell.IconBrowser and OmegaSpell.IconBrowser.Open and true or false)
     editor:Show()
@@ -1166,7 +1302,8 @@ function OpenEditor(index, keepRecipe)
         editor.labelAuto, editor.iconAuto = false, false
         SelectRecipe("free", true)
     else
-        local key = keepRecipe and editor.recipe and editor.recipe.key or GM.EnsureBar().lastRecipe or "npcaura"
+        local key = keepRecipe and editor.recipe and editor.recipe.key or GM.EnsureBar().lastRecipe or "aura"
+        if GM.AURA_CIBLE_ANCIENNE[key] then key = "aura" end
         if GM.RecipeByKey[key] and not GM.RecipeByKey[key].free then
             local field = GM.RecipeByKey[key].fields[1]
             editor.values[key] = editor.values[key] or {}

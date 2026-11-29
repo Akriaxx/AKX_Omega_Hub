@@ -10,9 +10,12 @@
 --  client plante s'il doit dessiner un WMO dans une fenêtre : c'est le
 --  seul vrai aperçu possible pour eux.
 --
---  Objets : la recherche passe par le client Epsilon
---  (C_Epsilon.GODI_Search), qui connaît les displays du jeu ET ceux
---  ajoutés par le serveur (eps_…).
+--  Objets : un catalogue préparé à la première ouverture, qui fusionne
+--  tous les .m2 / .wmo du client (ObjectFiles.generated.lua,
+--  Tools/build-objectfiles.js) et le catalogue du serveur lu en entier
+--  (C_Epsilon.GODI_Get : displays du jeu ET ceux ajoutés par Epsilon,
+--  eps_…). Un fichier n'apparaît qu'une fois. Sans display côté serveur,
+--  il ne peut pas être posé : aperçu 3D seulement.
 --  PNJ : CreatureDisplays.generated.lua (Tools/build-creaturedisplays.js),
 --  tous les displays de créatures du client avec les PNJ qui les portent.
 -- ============================================================
@@ -73,49 +76,144 @@ local function IsHidden(name)
     return false
 end
 
---- Objets dont le nom contient tous les mots ; ext = "m2" ou "wmo". Comme
---- Epsilon_Viewer, tout ce qui n'est pas un .wmo compte comme M2.
---- Renvoie la liste, ou nil + message si le client n'est pas celui d'Epsilon.
---- En troisième valeur, ce que le client a renvoyé : { count, other, sample }
---- (pour expliquer une liste vide).
-function GM.SearchObjects(query, ext)
-    local api = C_Epsilon
-    if not (api and api.GODI_Search and api.GODI_RetrieveSearch) then
-        return nil, "Recherche d'objets indisponible : client Epsilon requis (C_Epsilon)."
+-- Catalogue des objets, préparé une fois puis gardé : la fusion
+--   · des fichiers du client (ObjectFiles.generated.lua : tous les .m2 et
+--     .wmo du jeu, display ou pas) ;
+--   · du catalogue du serveur (C_Epsilon.GODI_Get, lu en entier : ses
+--     recherches tiennent compte des majuscules), qui donne les displays,
+--     dont ceux ajoutés par Epsilon (eps_…).
+-- Un même fichier (même FileDataID, ou même chemin) n'y figure qu'une fois ;
+-- s'il a un display, il le garde. Listes parallèles plutôt qu'une table
+-- par objet : plus de 100 000 lignes.
+-- Comme Epsilon_Viewer, tout ce qui n'est pas un .wmo compte comme M2.
+local CHUNK = 4000   -- lignes traitées par image pendant la préparation
+local catalog        -- { n, path, low, fileid, display, wmo, noServer }
+local prep           -- préparation en cours : { done, total, callbacks }
+
+local function Add(c, fileid, path, display)
+    local low = path:lower():gsub("\\", "/")
+    if IsHidden(low) then return end
+    local i = (fileid and c.byFile[fileid]) or c.byPath[low]
+    if i then
+        if display and not c.display[i] then c.display[i] = display end
+        return
     end
-    local tokens = Tokens(query)
-    if #tokens == 0 then return {} end
-    -- Le client cherche un seul fragment : le plus long, les autres sont
-    -- vérifiés ici.
-    local longest = tokens[1]
-    for _, token in ipairs(tokens) do if #token > #longest then longest = token end end
-    local results, seen = {}, {}
-    -- Epsilon_Viewer interroge GODI_Count avant toute recherche : il
-    -- prépare peut-être la base des objets côté client.
-    if api.GODI_Count then api.GODI_Count() end
-    local raw = { count = tonumber(api.GODI_Search(longest)) or 0, other = 0 }
-    for i = 0, raw.count - 1 do
-        local r = api.GODI_RetrieveSearch(i)
-        local name = r and r.name and tostring(r.name):lower()
-        if name then
-            raw.sample = raw.sample or tostring(r.name)
-            local isWmo = name:find(".wmo", 1, true) ~= nil
-            if isWmo ~= (ext == "wmo") then
-                raw.other = raw.other + 1
-            elseif not IsHidden(name) and MatchesAll(name, tokens) then
-                local key = tostring(r.displayid) .. ":" .. tostring(r.fileid)
-                if not seen[key] then
-                    seen[key] = true
-                    local short = tostring(r.name):gsub("^.*[/\\]", ""):gsub("eps_secret", "eps"):gsub("secret_eps", "eps")
-                    results[#results + 1] = { kind = ext, id = r.displayid, fileid = r.fileid,
-                                              name = short, path = tostring(r.name) }
-                    if #results >= RESULTS_MAX then break end
+    local n = c.n + 1
+    c.n = n
+    c.path[n], c.low[n], c.fileid[n], c.display[n] = path, low, fileid or false, display or false
+    c.wmo[n] = low:find(".wmo", 1, true) ~= nil
+    if fileid then c.byFile[fileid] = n end
+    c.byPath[low] = n
+end
+
+--- Prépare le catalogue (par morceaux, sans figer le jeu), puis appelle
+--- done(). progress(fait, total) est appelé à chaque morceau.
+function GM.PrepareObjects(done, progress)
+    if catalog then if done then done() end return end
+    if prep then
+        prep.callbacks[#prep.callbacks + 1] = { done, progress }
+        return
+    end
+    prep = { callbacks = { { done, progress } } }
+    local c = { n = 0, path = {}, low = {}, fileid = {}, display = {}, wmo = {}, byFile = {}, byPath = {} }
+
+    -- Dossiers numérotés dans l'ordre (le dossier racine est une ligne vide).
+    local dirs, dirsRaw, p = {}, GM.ObjectDirsRaw or "", 1
+    while p <= #dirsRaw do
+        local stop = dirsRaw:find("\n", p, true) or (#dirsRaw + 1)
+        dirs[#dirs + 1] = dirsRaw:sub(p, stop - 1)
+        p = stop + 1
+    end
+    local raw = GM.ObjectFilesRaw or ""
+    local api = C_Epsilon
+    local count = api and api.GODI_Get and tonumber(api.GODI_Count and api.GODI_Count()) or 0
+    c.noServer = not (api and api.GODI_Get)
+    -- Le texte du client est mesuré en octets, le serveur en entrées : on
+    -- ramène les deux à des « pas » pour la progression.
+    local clientSteps = math.ceil(#raw / 160)
+    prep.total = clientSteps + count
+    local pos, index = 1, 0
+
+    local function Report()
+        for _, cb in ipairs(prep.callbacks) do if cb[2] then cb[2](prep.done or 0, prep.total) end end
+    end
+    local function Finish()
+        c.byFile, c.byPath = nil, nil
+        GM.ObjectDirsRaw, GM.ObjectFilesRaw = nil, nil
+        catalog = c
+        local callbacks = prep.callbacks
+        prep = nil
+        for _, cb in ipairs(callbacks) do if cb[1] then cb[1]() end end
+    end
+    local Step
+    Step = function()
+        local budget = CHUNK
+        -- 1. Fichiers du client.
+        while pos <= #raw and budget > 0 do
+            local stop = raw:find("\n", pos, true) or (#raw + 1)
+            local id, dir, name = raw:sub(pos, stop - 1):match("^(%d+)\t(%d+)\t(.+)$")
+            if id then Add(c, tonumber(id), (dirs[tonumber(dir)] or "") .. name) end
+            pos = stop + 1
+            budget = budget - 1
+        end
+        prep.done = math.min(clientSteps, math.floor(pos / 160))
+        if pos > #raw then
+            -- 2. Catalogue du serveur.
+            while index < count and budget > 0 do
+                local ok, r = pcall(api.GODI_Get, index)
+                if ok and type(r) == "table" and r.name then
+                    Add(c, tonumber(r.fileid), tostring(r.name), r.displayid)
                 end
+                index = index + 1
+                budget = budget - 1
+            end
+            prep.done = clientSteps + index
+            if index >= count then
+                Finish()
+                return
             end
         end
+        Report()
+        After(0, Step)
     end
-    table.sort(results, function(a, b) return a.name < b.name end)
-    return results, nil, raw
+    After(0, Step)
+end
+
+--- Le catalogue est-il prêt ? (et sa progression sinon : fait, total)
+function GM.ObjectsReady()
+    if catalog then return true end
+    return false, prep and prep.done or 0, prep and prep.total or 0
+end
+
+--- Catalogue préparé sans le client Epsilon (fichiers du jeu seulement) ?
+function GM.ObjectsWithoutServer() return catalog ~= nil and catalog.noServer == true end
+
+--- Nombre d'objets du catalogue (nil s'il n'est pas prêt).
+function GM.ObjectCount() return catalog and catalog.n end
+
+--- Objets dont le chemin contient tous les mots, sans tenir compte des
+--- majuscules ; ext = "m2" ou "wmo". Renvoie la liste, ou nil + message
+--- si le catalogue n'est pas encore prêt (GM.PrepareObjects).
+function GM.SearchObjects(query, ext)
+    if not catalog then return nil, "Préparation du catalogue des objets…" end
+    local tokens = Tokens(query)
+    local results = {}
+    if #tokens == 0 then return results end
+    local c, wantWmo = catalog, ext == "wmo"
+    for i = 1, c.n do
+        if c.wmo[i] == wantWmo and MatchesAll(c.low[i], tokens) then
+            local path = c.path[i]
+            local short = path:gsub("^.*[/\\]", ""):gsub("eps_secret", "eps"):gsub("secret_eps", "eps")
+            results[#results + 1] = { kind = ext, id = c.display[i] or nil, fileid = c.fileid[i] or nil,
+                                      name = short, path = path }
+            if #results >= RESULTS_MAX then break end
+        end
+    end
+    table.sort(results, function(a, b)
+        if a.name ~= b.name then return a.name < b.name end
+        return a.path < b.path
+    end)
+    return results
 end
 
 -- ── Recherche : PNJ (données du client) ───────────────────────────────────
@@ -209,8 +307,8 @@ end
 
 local KINDS = { { "m2", "M2" }, { "wmo", "WMO" }, { "npc", "PNJ" } }
 local HINTS = {
-    m2  = "Objets .m2 du jeu et du serveur (eps_…). Plusieurs mots : tous doivent y être.",
-    wmo = "Bâtiments et grandes structures .wmo. Pas d'aperçu 3D : « Aperçu en jeu » les pose devant vous.",
+    m2  = "Tous les .m2 du jeu et du serveur (eps_…). Plusieurs mots : tous doivent y être. « sans display » : aperçu seulement.",
+    wmo = "Tous les .wmo du jeu et du serveur. Pas d'aperçu 3D : « Aperçu en jeu » pose ceux qui ont un display.",
     npc = "Nom du modèle, nom du PNJ (anglais ou français) ou numéro de display.",
 }
 local tabs = {}
@@ -427,6 +525,12 @@ end
 
 --- Demande l'aperçu en jeu d'un objet (après un court délai : flèches).
 function GM:PreviewInWorld(entry)
+    if not entry.id then
+        -- Fichier du jeu sans display : le serveur ne sait pas le poser.
+        self:ClearWorldPreview()
+        SetWorldStatus("|cffddaa44Sans display : impossible de le poser.|r")
+        return
+    end
     world.cancel = nil
     world.token = world.token + 1
     local mine = world.token
@@ -574,8 +678,12 @@ local function EntryLines(entry)
         end
         return lines
     end
-    local lines = { "|cffffffff" .. entry.name .. "|r",
-                    "|cff888888display " .. tostring(entry.id) .. "  ·  fichier " .. tostring(entry.fileid) .. "|r" }
+    local lines = { "|cffffffff" .. entry.name .. "|r" }
+    if entry.id then
+        lines[2] = "|cff888888display " .. tostring(entry.id) .. "  ·  fichier " .. tostring(entry.fileid) .. "|r"
+    else
+        lines[2] = "|cff888888fichier " .. tostring(entry.fileid) .. "|r  |cffddaa44sans display : aperçu seulement, impossible à poser|r"
+    end
     -- Le chemin seulement s'il apprend quelque chose (le client donne
     -- souvent le nom du fichier seul).
     if entry.path and entry.path ~= entry.name then lines[#lines + 1] = "|cff888888" .. entry.path .. "|r" end
@@ -601,7 +709,7 @@ local function ShowPreview(entry, select)
     if entry then
         info:SetText(table.concat(EntryLines(entry), "\n"))
         actionBtn:SetText(entry.kind == "npc" and "Morph" or "Spawn")
-        actionBtn:Show()
+        actionBtn:SetShown(entry.id ~= nil)
     else
         info:SetText(win.kind == "wmo"
             and "|cff888888Choisissez un WMO (clic ou flèches). Clic droit : Spawn définitif.|r"
@@ -662,6 +770,7 @@ end
 
 local function OpenMenu(owner, entry)
     HideTooltip()
+    if not entry.id then menu:Hide() return end   -- sans display : rien à poser
     local actions = MENU[entry.kind]
     for i, b in ipairs(menu.buttons) do
         local action = actions[i]
@@ -712,8 +821,9 @@ for i = 1, ROWS do
     row:SetScript("OnEnter", function(self)
         if not self.entry then return end
         local lines = EntryLines(self.entry)
-        lines[#lines + 1] = "|cffAAAAAAClic : aperçu  ·  Clic droit : "
-            .. (self.entry.kind == "npc" and "Morph" or "Spawn") .. "|r"
+        lines[#lines + 1] = self.entry.id
+            and ("|cffAAAAAAClic : aperçu  ·  Clic droit : " .. (self.entry.kind == "npc" and "Morph" or "Spawn") .. "|r")
+            or "|cffAAAAAAClic : aperçu|r"
         ShowTooltip(self, lines)
     end)
     row:SetScript("OnLeave", HideTooltip)
@@ -739,12 +849,13 @@ function win:Refresh()
             else
                 row.text:SetText(entry.name)
             end
-            row.id:SetText(tostring(entry.id or ""))
+            row.id:SetText(entry.id and tostring(entry.id) or "sans display")
         end
     end
     local query = GM.Trim(searchBox:GetText())
     if #list == 0 then
-        pager:SetText(#query < SEARCH_MIN and "" or "Aucun résultat.")
+        local waiting = self.kind ~= "npc" and not GM.ObjectsReady()
+        pager:SetText((#query < SEARCH_MIN or waiting) and "" or "Aucun résultat.")
     else
         pager:SetText((self.offset + 1) .. "–" .. math.min(#list, self.offset + ROWS) .. " sur " .. #list
             .. (#list >= RESULTS_MAX and "+" or "") .. "  ·  molette pour défiler")
@@ -759,20 +870,37 @@ function win:Search()
         self.results = {}
     elseif self.kind == "npc" then
         self.results = GM.SearchCreatures(query)
+    elseif not GM.ObjectsReady() then
+        -- Catalogue en préparation : la recherche repart quand il est prêt.
+        self.results = {}
+        self:Prepare()
     else
-        local results, err, raw = GM.SearchObjects(query, self.kind)
-        self.results, self.message = results or {}, err
-        if results and #results == 0 and raw then
-            -- Liste vide : dire ce que le client a renvoyé, pour comprendre.
-            if raw.count == 0 then
-                self.message = "Le client Epsilon ne trouve aucun objet pour « " .. query .. " »."
-            else
-                self.message = "Le client a trouvé " .. raw.count .. " objet(s), dont " .. raw.other
-                    .. (self.kind == "wmo" and " hors WMO" or " en WMO") .. ". Exemple : " .. (raw.sample or "?")
-            end
-        end
+        self.results = GM.SearchObjects(query, self.kind)
+    end
+    if (self.kind == "m2" or self.kind == "wmo") and GM.ObjectsReady() and GM.ObjectsWithoutServer() then
+        self.message = "Client Epsilon absent : fichiers du jeu seulement, aucun ne peut être posé."
     end
     self:Refresh()
+end
+
+--- Lance (ou suit) la préparation du catalogue des objets, en affichant
+--- la progression ; relance la recherche à la fin.
+function win:Prepare()
+    if GM.ObjectsReady() then return end
+    local function Show(done, total)
+        if self.kind == "npc" then return end
+        local pct = total > 0 and math.floor(done * 100 / total) or 0
+        self.message = "Préparation du catalogue des objets (jeu + serveur)… " .. pct .. " %"
+        if self:IsShown() then self:Refresh() end
+    end
+    Show(select(2, GM.ObjectsReady()))
+    if self.preparing then return end
+    self.preparing = true
+    GM.PrepareObjects(function()
+        self.preparing = nil
+        self.message = nil
+        if self:IsShown() and (self.kind == "m2" or self.kind == "wmo") then self:Search() end
+    end, Show)
 end
 
 searchBox:SetScript("OnTextChanged", function(_, userInput)
@@ -823,6 +951,7 @@ win:HookScript("OnHide", function() GM:ClearWorldPreview() end)
 win:SetScript("OnShow", function(self)
     distBox:SetText(tostring(WorldSettings().distance))
     ShowPreview(self.selected)
+    self:Prepare()
     self:Refresh()
 end)
 

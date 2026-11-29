@@ -151,7 +151,7 @@ local function InputID()
     if bank.selectedSearchID then return bank.selectedSearchID end
     local text = GM.Trim(idBox:GetText())
     local id = tonumber(text)
-    if id then return id end
+    if id or bank.kind == "emote" then return id end
     if bank.kind == "aura" or bank.kind == "cast" then
         local _, _, spellID = GM.SpellInfo(text)
         return spellID
@@ -163,8 +163,10 @@ local function UpdatePreview()
         local spec = GM.NPC_ACTIONS[bank.kind]
         local id = InputID()
         if id then
-            local name = bank.kind == "cast" and GM.SpellInfo(id)
+            local name = bank.kind == "cast" and GM.SpellInfo(id) or bank.kind == "emote" and GM.EmoteName(id)
             preview:SetText((name and name .. "  ·  " or "") .. "." .. spec.command:format(id))
+        elseif bank.kind == "emote" then
+            preview:SetText("Tapez un ID ou un nom (danse, dance, forge…), puis cliquez un résultat.")
         else
             preview:SetText("Chercher : saisir un nom dans Note, puis consulter les résultats dans le chat. Tester avec l'ID trouvé.")
         end
@@ -215,8 +217,11 @@ end)
 
 function bank:UpdateInput()
     local aura = self.kind == "aura"
-    idBox:SetNumeric(not (aura or self.kind == "cast"))
-    idLabel:SetText((aura or self.kind == "cast") and "ID / nom du sort" or "ID d'émote / animation")
+    idBox:SetNumeric(self.kind == "anim")
+    idLabel:SetText((aura or self.kind == "cast") and "ID / nom du sort"
+        or self.kind == "emote" and "ID / nom d'émote" or "ID d'animation")
+    self.selectedSearchID = nil
+    if SearchSpells then SearchSpells() end
     whoLabel:SetShown(aura)
     whoBtn:SetShown(aura)
     testBtn:SetShown(not aura)
@@ -241,9 +246,11 @@ bank.rows = {}
 local function EntryTooltip(owner, entry)
     if bank.kind ~= "aura" then
         local spec = GM.NPC_ACTIONS[bank.kind]
-        local lines = { entry.note or (spec.label .. " " .. entry.id),
+        local name = bank.kind == "emote" and GM.EmoteName(entry.id)
+        local lines = { GM.NpcActionLabel(bank.kind, entry),
             "Essayer : ." .. spec.command:format(entry.id),
             "Chercher un ID : ." .. spec.lookup .. " <nom>" }
+        if name and entry.note then table.insert(lines, 2, "|cff888888" .. name .. "  ·  ID " .. entry.id .. "|r") end
         if spec.alternate then lines[#lines + 1] = "Autre essai : ." .. spec.alternate:format(entry.id) end
         ShowTooltip(owner, lines)
         return
@@ -381,7 +388,7 @@ UI.ApplySoftText(pager)
 
 --- Liste affichée : résultats de recherche, ou favoris de la catégorie.
 local function CurrentList()
-    local searching = bank.searchQuery and (bank.kind == "aura" or bank.kind == "cast")
+    local searching = bank.searchQuery and (bank.kind == "aura" or bank.kind == "cast" or bank.kind == "emote")
     return searching and bank.searchResults or (bank.kind == "aura" and GM.EnsureAuraBank() or GM.EnsureNpcActionBank(bank.kind)), searching
 end
 
@@ -391,6 +398,8 @@ function bank:SelectRow(index)
     if not entry then return end
     self.cursor = index
     if GM.PreviewAction then GM:PreviewAction(self.kind, entry.id) end
+    -- L'éditeur de case (recette « Auras ») attend une aura : elle remplit son ID.
+    if self.kind == "aura" and GM.AuraPickCallback then GM.AuraPickCallback(entry.id) end
     if self.searchQuery then
         self.selectedSearchID = entry.id
         UpdatePreview()
@@ -427,9 +436,7 @@ local function Refresh()
                 icon = foundIcon
             end
             row.icon:SetTexture(icon or 134400)
-            local spellName = bank.kind == "cast" and GM.SpellInfo(entry.id)
-            local label = bank.kind == "aura" and GM.AuraLabel(entry)
-                or entry.note or spellName or (GM.NPC_ACTIONS[bank.kind].label .. " " .. entry.id)
+            local label = bank.kind == "aura" and GM.AuraLabel(entry) or GM.NpcActionLabel(bank.kind, entry)
             row.text:SetText(label .. "  |cff888888" .. entry.id .. "|r")
             row.who:SetShown(not searching and bank.kind == "aura")
             if bank.kind == "aura" then row.who:SetText(GM.AuraTargetLabel(entry.who)) end
@@ -439,9 +446,11 @@ local function Refresh()
             local previewed = bank.cursor == index
                 or (not bank.cursor and bank.kind == "aura" and GM.PreviewedAura and GM.PreviewedAura() == entry.id)
             row.bg:SetColorTexture(unpack(previewed and UI.colors.rowBgSelected or UI.colors.rowBg))
-            row.apply:SetShown(not searching)
-            row.remove:SetShown(not searching and (bank.kind == "aura" or GM.NPC_ACTIONS[bank.kind].alternate ~= nil))
-            row.toBar:SetShown(not searching)
+            -- Les résultats d'émotes restent jouables directement (Tester, Répéter, Barre +).
+            local usable = not searching or bank.kind == "emote"
+            row.apply:SetShown(usable)
+            row.remove:SetShown(usable and (bank.kind == "aura" or GM.NPC_ACTIONS[bank.kind].alternate ~= nil))
+            row.toBar:SetShown(usable)
             row.delete:SetShown(not searching)
             row.delete:SetText("×")
             row.armed = nil
@@ -451,7 +460,10 @@ local function Refresh()
         end
     end
     empty:SetText("|cff888888Aucun favori. Cherchez un ID, saisissez-le puis cliquez Ajouter.|r")
-    if searching then empty:SetText(bank.searchRunning and "Recherche en cours…" or "Aucun sort correspondant.") end
+    if searching then
+        empty:SetText(bank.searchRunning and "Recherche en cours…"
+            or bank.kind == "emote" and "Aucune émote correspondante." or "Aucun sort correspondant.")
+    end
     empty:SetShown(#list == 0)
     if #list > ROWS then
         pager:SetText((bank.offset + 1) .. "–" .. math.min(#list, bank.offset + ROWS) .. " sur " .. #list .. "  ·  molette pour défiler")
@@ -472,7 +484,16 @@ SearchSpells = function()
     local query = string.lower(GM.Trim(idBox:GetText()))
     bank.searchQuery = query ~= "" and query or nil
     bank.searchResults, bank.offset, bank.cursor = {}, 0, nil
-    if not bank.searchQuery then bank.searchRunning = false; Refresh(); return end
+    -- Émotes : un nombre se teste tel quel ; un mot cherche dans les noms d'Emotes.db2.
+    if bank.kind == "emote" and bank.searchQuery and tonumber(bank.searchQuery) then bank.searchQuery = nil end
+    if not bank.searchQuery or (bank.kind ~= "aura" and bank.kind ~= "cast" and bank.kind ~= "emote") then
+        bank.searchQuery, bank.searchRunning = nil, false; Refresh(); return
+    end
+    if bank.kind == "emote" then
+        bank.searchResults, bank.searchRunning = GM.SearchEmotes(query), false
+        Refresh()
+        return
+    end
     for id, name in pairs(spellNames) do
         if tostring(id):find(query, 1, true) or name:find(query, 1, true) then
             bank.searchResults[#bank.searchResults + 1] = { id = id, who = bank.newWho }

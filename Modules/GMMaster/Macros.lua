@@ -259,18 +259,15 @@ end
 local SPELL = { key = "id", label = "ID du sort", kind = "id", spell = true }
 
 GM.SlotRecipes = {
-    { key = "npcaura", title = "Aura de PNJ",
-      desc = "Clic : pose l'aura sur le PNJ ciblé (permanente). Alt + clic : la retire.",
-      fields = { SPELL }, mode = "alt",
-      cmds = "npc set aura {id}", second = "npc set unaura {id}", label = "{spell}" },
-    { key = "selfaura", title = "Aura sur moi",
-      desc = "Interrupteur : pose l'aura sur vous, ou la retire si vous l'avez déjà.",
-      fields = { SPELL }, mode = "toggle",
-      cmds = "aura {id} self", second = "unaura {id} self", label = "{spell}" },
-    { key = "targetaura", title = "Aura sur ma cible",
-      desc = "Clic : pose l'aura sur votre cible. Alt + clic : la retire.",
-      fields = { SPELL }, mode = "alt",
-      cmds = "aura {id}", second = "unaura {id}", label = "{spell}" },
+    -- Une seule recette d'aura (26 novembre 2026) : on la choisit dans la
+    -- banque d'auras ouverte à droite (avec l'aperçu), puis joueur ou PNJ.
+    -- TOUJOURS clic = poser, Alt + clic = retirer.
+    { key = "aura", title = "Auras",
+      desc = "Choisissez l'aura dans la banque à droite (clic : aperçu), puis Joueur ou PNJ. Clic : pose l'aura. Alt + clic : la retire.",
+      fields = { SPELL, { key = "cible", label = "Sur", kind = "pick", default = "joueur", options = {
+          { value = "joueur", label = "Joueur", cmds = "aura {id}", second = "unaura {id}", mode = "alt" },
+          { value = "pnj",    label = "PNJ",    cmds = "npc set aura {id}", second = "npc set unaura {id}", mode = "alt" },
+      } } }, mode = "alt", cmds = "aura {id}", second = "unaura {id}", label = "{spell}" },
     { key = "cast", title = "Lancer un sort",
       desc = "Lance le sort sur votre cible (sur vous sans cible).",
       fields = { SPELL }, cmds = "cast {id}", label = "{spell}" },
@@ -434,16 +431,106 @@ local DEFAULT_SLOTS = {
     { label = "Normal",     cmds = "mod scale 1\nmod speed 1\ndemorph" },
 }
 
-function GM.EnsureBar()
-    local db = GM.EnsureDB()
-    if not db.bar then
-        db.bar = { cols = 6, rows = 2, size = 40, gap = 4, shown = true, locked = false,
-                   labels = true, slots = {} }
-        for i, slot in ipairs(DEFAULT_SLOTS) do
-            db.bar.slots[i] = { label = slot.label, cmds = slot.cmds }
-        end
+-- ── Profils de barre (26 novembre 2026) ───────────────────────────────────
+-- Les barres vivent dans GMMasterDB.barProfiles (compte), une par profil ;
+-- chaque personnage retient le sien (GMMasterCharDB.barProfil). L'ancienne
+-- barre unique (GMMasterDB.bar) devient le profil « Défaut ». Un personnage
+-- qui n'a rien choisi utilise « Défaut ».
+GM.PROFIL_DEFAUT = "Défaut"
+
+local function NouvelleBarre(vide)
+    local b = { cols = 6, rows = 2, size = 40, gap = 4, shown = true, locked = false,
+                labels = true, slots = {} }
+    if not vide then
+        for i, slot in ipairs(DEFAULT_SLOTS) do b.slots[i] = { label = slot.label, cmds = slot.cmds } end
     end
-    local bar = db.bar
+    return b
+end
+
+local function Profils()
+    local db = GM.EnsureDB()
+    db.barProfiles = db.barProfiles or {}
+    if db.bar then
+        if not db.barProfiles[GM.PROFIL_DEFAUT] then db.barProfiles[GM.PROFIL_DEFAUT] = db.bar end
+        db.bar = nil
+    end
+    if not next(db.barProfiles) then db.barProfiles[GM.PROFIL_DEFAUT] = NouvelleBarre(false) end
+    return db.barProfiles
+end
+
+function GM.BarProfileName()
+    local profils = Profils()
+    local char = GM.EnsureCharDB()
+    local nom = char.barProfil
+    if not nom or not profils[nom] then
+        nom = profils[GM.PROFIL_DEFAUT] and GM.PROFIL_DEFAUT or next(profils)
+        char.barProfil = nom
+    end
+    return nom
+end
+
+function GM.BarProfileNames()
+    local noms = {}
+    for nom in pairs(Profils()) do noms[#noms + 1] = nom end
+    table.sort(noms, function(a, b)
+        if a == GM.PROFIL_DEFAUT then return true end
+        if b == GM.PROFIL_DEFAUT then return false end
+        return a:lower() < b:lower()
+    end)
+    return noms
+end
+
+function GM:UseBarProfile(nom)
+    if not Profils()[nom] then return false end
+    GM.EnsureCharDB().barProfil = nom
+    if GM.Notify then GM.Notify() end
+    return true
+end
+
+-- Un nom libre, d'après le personnage : « Nytherah », « Nytherah 2 »…
+local function NomLibre(base)
+    local profils = Profils()
+    base = (base and base ~= "") and base or "Profil"
+    if not profils[base] then return base end
+    local n = 2
+    while profils[base .. " " .. n] do n = n + 1 end
+    return base .. " " .. n
+end
+
+-- Nouveau profil pour ce personnage : vide, ou copie du profil courant.
+function GM:NewBarProfile(copier)
+    local profils = Profils()
+    local nom = NomLibre(UnitName and UnitName("player") or nil)
+    local barre
+    if copier then
+        local source = profils[GM.BarProfileName()]
+        barre = CopyTable and CopyTable(source) or NouvelleBarre(true)
+    else
+        barre = NouvelleBarre(true)
+        local courant = profils[GM.BarProfileName()]
+        if courant then barre.point = courant.point end
+    end
+    profils[nom] = barre
+    return self:UseBarProfile(nom) and nom
+end
+
+-- Supprimer le profil courant (jamais le dernier). Les personnages qui
+-- l'utilisaient reviennent à « Défaut » (ou au premier restant).
+function GM:DeleteBarProfile()
+    local profils = Profils()
+    local nom = GM.BarProfileName()
+    local reste = 0
+    for _ in pairs(profils) do reste = reste + 1 end
+    if reste <= 1 then return false end
+    profils[nom] = nil
+    GM.EnsureCharDB().barProfil = nil
+    GM.BarProfileName()
+    if GM.Notify then GM.Notify() end
+    return true
+end
+
+function GM.EnsureBar()
+    local bar = Profils()[GM.BarProfileName()]
     bar.slots = bar.slots or {}
     for i, slot in pairs(bar.slots) do
         if GM.IsSwitch(slot) and not slot.id then slot.id = "slot" .. i .. "-" .. math.random(100000, 999999) end
@@ -710,11 +797,14 @@ function GM:ApplyAura(entry, remove)
 end
 
 --- Crée une case de la barre pour cette aura. Renvoie l'index de la case.
-local AURA_RECIPES = { self = "selfaura", target = "targetaura", npc = "npcaura" }
+-- Recette « aura » (clic = poser, Alt + clic = retirer) : un PNJ ciblé, ou
+-- un joueur (vous, ou votre cible). Les anciennes recettes d'aura des cases
+-- déjà posées se relisent ainsi (GM.AURA_CIBLE_ANCIENNE).
+GM.AURA_CIBLE_ANCIENNE = { npcaura = "pnj", selfaura = "joueur", targetaura = "joueur" }
 
 function GM:AuraToBar(entry)
-    local recipe = GM.RecipeByKey[AURA_RECIPES[entry.who] or "selfaura"]
-    local values = { id = tostring(entry.id) }
+    local recipe = GM.RecipeByKey.aura
+    local values = { id = tostring(entry.id), cible = entry.who == "npc" and "pnj" or "joueur" }
     local built = GM.BuildRecipe(recipe, values)
     local label = GM.Utf8Cut(GM.AuraLabel(entry), 24)
     return self:AddToBar(label, built.cmds, built.icon, GM.RecipeSlotOptions(recipe, values, built))
@@ -726,6 +816,78 @@ GM.NPC_ACTIONS = {
     anim  = { label = "Animation", command = "modify anim %d", lookup = "lookup emote" },
     cast  = { label = "Cast", command = "npc cast %d", alternate = "npc cast area %d", lookup = "lookup spell" },
 }
+
+--- Nom lisible d'une émote, tiré d'Emotes.db2 (EmoteSlashCommand) :
+-- « STATE_WORK_SHEATHED » -> « Work sheathed · boucle ». nil si inconnue.
+function GM.EmoteName(id)
+    local raw = GM.EmoteNames and GM.EmoteNames[tonumber(id)]
+    if not raw then return nil end
+    local name = raw:gsub("%(DNR%)", ""):gsub("^zzOLD_", ""):gsub("^Stand State: ", "")
+    local loop = name:find("^[Ss][Tt][Aa][Nn][Dd]_[Ss][Tt][Aa][Tt][Ee]_") or name:find("^[Ss][Tt][Aa][Tt][Ee]_")
+    name = name:gsub("^[Ss][Tt][Aa][Nn][Dd]_[Ss][Tt][Aa][Tt][Ee]_", ""):gsub("^[Ss][Tt][Aa][Tt][Ee]_", "")
+        :gsub("^[Oo][Nn][Ee][Ss][Hh][Oo][Tt]_", ""):gsub("_", " ")
+    name = Trim(name):lower()
+    if name == "" then return nil end
+    name = name:sub(1, 1):upper() .. name:sub(2)
+    return loop and (name .. " · boucle") or name
+end
+
+-- Mots français -> mots des noms internes (anglais), pour la recherche d'émotes.
+GM.EMOTE_SEARCH_FR = {
+    parler = "talk", saluer = "salute", salut = "wave", coucou = "wave", ["révérence"] = "bow",
+    acclamer = "cheer", ["hourra"] = "cheer", question = "question", manger = "eat", boire = "drink",
+    danser = "dance", danse = "dance", rire = "laugh", dormir = "sleep", sommeil = "sleep",
+    assis = "sit", asseoir = "sit", chaise = "chair", sol = "ground", grossier = "rude",
+    rugir = "roar", genou = "kneel", agenouiller = "kneel", bisou = "kiss", embrasser = "kiss",
+    pleurer = "cry", poulet = "chicken", supplier = "beg", mendier = "beg", applaudir = "applaud",
+    crier = "shout", muscles = "flex", timide = "shy", montrer = "point", pointer = "point",
+    debout = "stand", ["prêt"] = "ready", travail = "work", travailler = "work", forge = "smith",
+    forger = "smith", marteau = "hammer", miner = "mining", mine = "mining", bois = "chopwood",
+    ["bûcheron"] = "chopwood", ["blessé"] = "wound", attaque = "attack", attaquer = "attack",
+    parer = "parry", esquiver = "dodge", bouclier = "shield", arc = "bow", fusil = "rifle",
+    sort = "spell", incanter = "cast", canaliser = "channel", ["étourdi"] = "stun", mort = "dead",
+    mourir = "death", oui = "yes", non = "no", ["pêche"] = "fishing", ["pêcher"] = "fishing",
+    ramasser = "loot", fouiller = "loot", lire = "read", livre = "book", ivre = "drunk",
+    garde = "guard", chanter = "chant", invoquer = "summon", transe = "trance", ["ligoté"] = "bound",
+    ["accoudé"] = "lean", frotter = "scrub", nettoyer = "scrub", balayer = "sweep", ["tonneau"] = "barrel",
+    ["caisse"] = "crate", sac = "sack", ramer = "rowing", mendiant = "beggar", crieur = "crier",
+    barman = "bartend", ["méditer"] = "meditate", ["recroquevillé"] = "cower", peur = "cower",
+    renifler = "sniff", ["piétiner"] = "stomp", nager = "swim", noyer = "drown", voler = "fly",
+    tomber = "fall", marcher = "walk", ouvrir = "open", fermer = "close", furtif = "stealth",
+    ["dépecer"] = "skinning", joaillerie = "jewelcrafting", viande = "chopmeat", fauconnier = "falconeer",
+    ["étrangler"] = "strangulate", cannibaliser = "cannibalize", souffle = "breath", feu = "fire",
+}
+
+--- Recherche d'émotes par nom (anglais ou mot français) ou par ID. Liste triée par ID.
+function GM.SearchEmotes(query)
+    query = Trim(query or ""):lower()
+    local results = {}
+    if query == "" or not GM.EmoteNames then return results end
+    local words = { query }
+    for fr, en in pairs(GM.EMOTE_SEARCH_FR) do
+        if fr:sub(1, #query) == query then words[#words + 1] = en end
+    end
+    for id in pairs(GM.EmoteNames) do
+        local name = (GM.EmoteName(id) or ""):lower()
+        local raw = GM.EmoteNames[id]:lower():gsub("_", " ")
+        local hit = tostring(id) == query
+        for _, word in ipairs(words) do
+            if hit then break end
+            hit = name:find(word, 1, true) or raw:find(word, 1, true)
+        end
+        if hit then results[#results + 1] = { id = id } end
+    end
+    table.sort(results, function(a, b) return a.id < b.id end)
+    return results
+end
+
+--- Libellé d'un favori émote / animation / cast : note, sinon nom connu, sinon type + ID.
+function GM.NpcActionLabel(kind, entry)
+    if entry.note then return entry.note end
+    local name = kind == "emote" and GM.EmoteName(entry.id) or kind == "cast" and GM.SpellInfo and GM.SpellInfo(entry.id)
+    local spec = GM.NPC_ACTIONS[kind]
+    return name or ((spec and spec.label or "") .. " " .. entry.id)
+end
 
 function GM.EnsureNpcActionBank(kind)
     local db = GM.EnsureDB()
@@ -771,7 +933,8 @@ function GM:NpcActionToBar(kind, entry)
     if not recipe then return nil end
     local values = { id = tostring(entry.id) }
     local built = GM.BuildRecipe(recipe, values)
-    local label = GM.Utf8Cut(entry.note or built.label, 24)
+    local known = (entry.note or kind == "emote" and GM.EmoteName(entry.id)) and GM.NpcActionLabel(kind, entry)
+    local label = GM.Utf8Cut(known or built.label, 24)
     return self:AddToBar(label, built.cmds, built.icon, GM.RecipeSlotOptions(recipe, values, built))
 end
 

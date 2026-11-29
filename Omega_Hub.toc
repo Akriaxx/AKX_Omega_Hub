@@ -2,7 +2,7 @@
 ## Title: Omega Hub
 ## Notes: Gestionnaire central et conteneur monolithique des addons Omega
 ## Author: Lorkk
-## Version: 1.2.29
+## Version: 1.2.30
 ## OptionalDeps: SpellCreator
 ## SavedVariables: OmegaHubDB OmegaSpeakDB OS2SharedDB OmegaWeatherDB OmegaSpellDB CharacterDB TechDB ItemCreatorDB ZoneGateDB GrimoireCraftDB GMMasterDB
 ## SavedVariablesPerCharacter: OS2DB ZoneGateCharDB GMMasterCharDB
@@ -33,9 +33,7 @@ Modules\Dice\Modules\Commands.lua
 
 ## -- Omega Speak --
 Modules\Speak\Version.lua
-Modules\Speak\Omega_Speak_UI.lua
 Modules\Speak\Omega_Speak.lua
-Modules\Speak\OmegaSpeak_Settings.lua
 
 ## -- Omega Spell --
 Modules\Spell\Version.lua
@@ -165,6 +163,7 @@ Modules\GMMaster\Abbrev.generated.lua
 Modules\GMMaster\AuraVisuals.generated.lua
 Modules\GMMaster\EmoteAnimations.generated.lua
 Modules\GMMaster\CreatureDisplays.generated.lua
+Modules\GMMaster\ObjectFiles.generated.lua
 Modules\GMMaster\Commands.lua
 Modules\GMMaster\Core.lua
 Modules\GMMaster\Macros.lua

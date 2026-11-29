@@ -1,51 +1,56 @@
+-- ============================================================
+--  Omega Speak — parole PNJ intégrée à l'onglet General
+--
+--  Un bouton vertical sous le bouton "E" d'Epsilon (visible
+--  uniquement quand l'onglet General est affiché) fait tourner
+--  trois modes :
+--    N.S. : ce qui est écrit dans General est dit par le PNJ ciblé (.n sa)
+--    N.Y. : idem en cri (.n y)
+--    M.J. : chat normal, on écrit en tant que joueur (/w, /raid…)
+--
+--  Exceptions toujours laissées passer, même en N.S./N.Y. :
+--  les commandes serveur (texte commençant par ".") et les
+--  chuchotements (/w, /r, BattleTag).
+-- ============================================================
+
 OmegaSpeak = OmegaSpeak or {}
 local OS = OmegaSpeak
-local UI = OS2.UI
 
+OS.OLD_TAB_NAME   = "PNJ" -- ancien onglet (v2.0), supprimé au chargement
 OS.maxTotalLength = 255
-OS.sendDelay = 0.35
-OS.outputChannel = "RAID"
+OS.sendDelay      = 0.35
+OS.outputChannel  = "RAID"
 
+-- passthrough = true : mode M.J., rien n'est intercepté.
 OS.channels = {
-    { key = "SAY",  label = "Say",  prefix = ".n sa " },
-    { key = "YELL", label = "Yell", prefix = ".n y "  },
+    { key = "SAY",  label = "Say",  short = "N.S.", desc = "PNJ Say",  prefix = ".n sa ", color = { 1.00, 1.00, 0.62 } },
+    { key = "YELL", label = "Yell", short = "N.Y.", desc = "PNJ Yell", prefix = ".n y ",  color = { 1.00, 0.25, 0.25 } },
+    { key = "GM",   label = "MJ",   short = "M.J.", desc = "MJ / joueur (chat normal)", passthrough = true, color = { 0.45, 0.80, 1.00 } },
 }
 
-OS.db = OS.db or {
-    launcherX = 0,
-    launcherY = 0,
-    panelOpen = false,
-    channelKey = "SAY",
-}
+OS.db = OS.db or { channelKey = "GM" }
 
 OS.state = {
     isSending = false,
-    queue = {},
+    queue     = {},
+    enabled   = false,
 }
 
-local launcher
-local panel
-local editBox
-local channelButton
-local closeButton
-local UpdateLauncherVisualState
+local PASSTHROUGH_TYPES = { WHISPER = true, BN_WHISPER = true }
+
+local toggleButton
+local hooksInstalled = false
+local UpdateToggleVisibility -- défini plus bas (section bouton)
 
 -- //////////////////////////////////////////////////////////
 -- Helpers
 -- //////////////////////////////////////////////////////////
 
 local function Trim(text)
-    if type(text) ~= "string" then
-        return ""
-    end
-
-    text = text:gsub("\r", " ")
-    text = text:gsub("\n", " ")
+    if type(text) ~= "string" then return "" end
+    text = text:gsub("[\r\n]", " ")
     text = text:gsub("%s+", " ")
-    text = text:gsub("^%s+", "")
-    text = text:gsub("%s+$", "")
-
-    return text
+    return (text:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
 local function GetChannelData(channelKey)
@@ -54,49 +59,32 @@ local function GetChannelData(channelKey)
             return OS.channels[i]
         end
     end
-
     return OS.channels[1]
 end
 
 local function SplitMessageForCommand(text, prefix, maxTotalLength)
     text = Trim(text)
-
     local results = {}
+    if text == "" then return results end
 
-    if text == "" then
-        return results
-    end
-
-    local maxContentLength = maxTotalLength - string.len(prefix)
-    if maxContentLength <= 0 then
-        return results
-    end
+    local maxContentLength = maxTotalLength - #prefix
+    if maxContentLength <= 0 then return results end
 
     local currentChunk = ""
-
     for word in text:gmatch("%S+") do
-        local candidate
-
-        if currentChunk == "" then
-            candidate = word
-        else
-            candidate = currentChunk .. " " .. word
-        end
-
-        if string.len(candidate) <= maxContentLength then
+        local candidate = (currentChunk == "") and word or (currentChunk .. " " .. word)
+        if #candidate <= maxContentLength then
             currentChunk = candidate
         else
             if currentChunk ~= "" then
                 table.insert(results, currentChunk)
             end
-
-            if string.len(word) <= maxContentLength then
+            if #word <= maxContentLength then
                 currentChunk = word
             else
                 local startIndex = 1
-                while startIndex <= string.len(word) do
-                    local part = string.sub(word, startIndex, startIndex + maxContentLength - 1)
-                    table.insert(results, part)
+                while startIndex <= #word do
+                    table.insert(results, word:sub(startIndex, startIndex + maxContentLength - 1))
                     startIndex = startIndex + maxContentLength
                 end
                 currentChunk = ""
@@ -107,7 +95,6 @@ local function SplitMessageForCommand(text, prefix, maxTotalLength)
     if currentChunk ~= "" then
         table.insert(results, currentChunk)
     end
-
     return results
 end
 
@@ -118,9 +105,7 @@ local function DequeueAndSendNext()
     end
 
     OS.state.isSending = true
-
-    local message = table.remove(OS.state.queue, 1)
-    SendChatMessage(message, OS.outputChannel)
+    SendChatMessage(table.remove(OS.state.queue, 1), OS.outputChannel)
 
     if #OS.state.queue > 0 then
         C_Timer.After(OS.sendDelay, DequeueAndSendNext)
@@ -129,333 +114,290 @@ local function DequeueAndSendNext()
     end
 end
 
-local function EnqueueMessages(messages)
-    for i = 1, #messages do
-        table.insert(OS.state.queue, messages[i])
-    end
+local function SendNpcSpeech(text)
+    local data = GetChannelData(OS.db.channelKey)
+    -- En mode M.J., /ospeak <texte> fait quand même parler le PNJ (Say).
+    local prefix = data.prefix or OS.channels[1].prefix
+    local chunks = SplitMessageForCommand(text, prefix, OS.maxTotalLength)
+    if #chunks == 0 then return end
 
+    for i = 1, #chunks do
+        table.insert(OS.state.queue, prefix .. chunks[i])
+    end
     if not OS.state.isSending then
         DequeueAndSendNext()
     end
 end
+OS.SendNpcSpeech = SendNpcSpeech
 
-local function SendNpcSpeech(text)
-    local channelData = GetChannelData(OS.db.channelKey)
-    local prefix = channelData.prefix
-    local chunks = SplitMessageForCommand(text, prefix, OS.maxTotalLength)
+-- //////////////////////////////////////////////////////////
+-- Onglet General
+-- //////////////////////////////////////////////////////////
 
-    if #chunks == 0 then
-        return
+local function GetGeneralFrame()
+    return ChatFrame1
+end
+
+local function GetSelectedDockFrame()
+    if FCFDock_GetSelectedWindow and GENERAL_CHAT_DOCK then
+        return FCFDock_GetSelectedWindow(GENERAL_CHAT_DOCK)
+    end
+end
+
+-- Vrai si l'onglet General est celui affiché à l'écran.
+local function IsGeneralTabActive()
+    local general = GetGeneralFrame()
+    if not general then return false end
+    local selected = GetSelectedDockFrame()
+    if selected == nil then return general:IsShown() end
+    return selected == general
+end
+
+-- Supprime l'onglet "PNJ" créé par la v2.0 du module.
+local function RemoveOldPnjTab()
+    if not FCF_Close then return end
+    for i = 3, NUM_CHAT_WINDOWS do
+        local name = GetChatWindowInfo(i)
+        local frame = _G["ChatFrame" .. i]
+        if name == OS.OLD_TAB_NAME and frame and frame ~= DEFAULT_CHAT_FRAME
+            and (frame.isDocked or frame:IsShown()) then
+            FCF_Close(frame)
+        end
+    end
+end
+
+-- Vrai si cette boîte de saisie écrit "dans" l'onglet General, et que
+-- General est bien l'onglet affiché.
+local function IsGeneralEditBox(editBox)
+    if not editBox or not IsGeneralTabActive() then return false end
+    return editBox.chatFrame == GetGeneralFrame()
+end
+
+local function ShouldIntercept(editBox)
+    if not OS.state.enabled then return false end
+    if GetChannelData(OS.db.channelKey).passthrough then return false end
+    if not IsGeneralEditBox(editBox) then return false end
+    local chatType = editBox:GetAttribute("chatType")
+    return not PASSTHROUGH_TYPES[chatType]
+end
+
+-- En-tête de la boîte de saisie : "PNJ Say :" / "PNJ Yell :"
+local function UpdatePnjHeader(editBox)
+    if not ShouldIntercept(editBox) then return end
+    local header = editBox.header or _G[editBox:GetName() .. "Header"]
+    if not header then return end
+
+    local data = GetChannelData(OS.db.channelKey)
+    header:SetText("PNJ " .. data.label .. " : ")
+    header:SetTextColor(data.color[1], data.color[2], data.color[3])
+    header:SetWidth(0)
+
+    local suffix = editBox.headerSuffix or _G[editBox:GetName() .. "HeaderSuffix"]
+    if suffix then suffix:Hide() end
+    editBox:SetTextInsets(15 + header:GetWidth(), 13, 0, 0)
+end
+
+-- L'addon ChatBubble pose une bulle (aura) sur NOTRE personnage pendant
+-- qu'on tape en Say. En mode PNJ ce n'est pas nous qui parlons : on coupe
+-- temporairement ChatBubble, et on rétablit sa valeur dès que la saisie
+-- se ferme, qu'on change d'onglet ou qu'on repasse en M.J.
+local chatBubbleSavedEnabled = nil
+
+local function SetChatBubbleSuppressed(suppress)
+    if type(chatBubbleOptions) ~= "table" then return end
+    if suppress then
+        if chatBubbleSavedEnabled == nil then
+            chatBubbleSavedEnabled = chatBubbleOptions.enabled
+            chatBubbleOptions.enabled = false
+        end
+    elseif chatBubbleSavedEnabled ~= nil then
+        chatBubbleOptions.enabled = chatBubbleSavedEnabled
+        chatBubbleSavedEnabled = nil
+    end
+end
+
+local function UpdateChatBubbleSuppression(editBox)
+    SetChatBubbleSuppressed(editBox ~= nil and editBox:IsShown() and ShouldIntercept(editBox))
+end
+
+local function RefreshActiveEditBoxHeader()
+    local editBox = ChatEdit_GetActiveWindow and ChatEdit_GetActiveWindow()
+    if editBox and ChatEdit_UpdateHeader then
+        ChatEdit_UpdateHeader(editBox)
+    end
+end
+
+local function InstallChatHooks()
+    if hooksInstalled then return end
+    hooksInstalled = true
+
+    -- Même technique que Total RP 3 : on passe après le parsing de
+    -- Blizzard (les commandes /xxx ont déjà été exécutées), on récupère
+    -- le texte, puis on vide la boîte pour que l'envoi normal n'ait
+    -- plus rien à envoyer.
+    hooksecurefunc("ChatEdit_ParseText", function(editBox, send)
+        if send ~= 1 or not ShouldIntercept(editBox) then return end
+
+        local raw = editBox:GetText() or ""
+        local text = Trim(raw)
+        if text == "" or text:sub(1, 1) == "." or text:sub(1, 1) == "/" then
+            return
+        end
+
+        SendNpcSpeech(text)
+        if editBox.AddHistoryLine then
+            editBox:AddHistoryLine(raw)
+        end
+        editBox:SetText("")
+    end)
+
+    if ChatEdit_UpdateHeader then
+        hooksecurefunc("ChatEdit_UpdateHeader", function(editBox)
+            UpdatePnjHeader(editBox)
+            UpdateChatBubbleSuppression(editBox)
+        end)
     end
 
-    local messages = {}
-    for i = 1, #chunks do
-        messages[i] = prefix .. chunks[i]
+    for i = 1, NUM_CHAT_WINDOWS do
+        local editBox = _G["ChatFrame" .. i .. "EditBox"]
+        if editBox then
+            editBox:HookScript("OnEditFocusGained", UpdateChatBubbleSuppression)
+            editBox:HookScript("OnHide", function() SetChatBubbleSuppressed(false) end)
+        end
     end
 
-    EnqueueMessages(messages)
+    -- Changement d'onglet : en-tête de saisie et visibilité du bouton.
+    if FCFDock_SelectWindow then
+        hooksecurefunc("FCFDock_SelectWindow", function()
+            RefreshActiveEditBoxHeader()
+            UpdateToggleVisibility()
+        end)
+    end
 end
 
 -- //////////////////////////////////////////////////////////
--- UI State
+-- Bouton N.S. / N.Y. / M.J.
 -- //////////////////////////////////////////////////////////
 
-local function UpdateChannelButtonText()
-    if not channelButton then
-        return
-    end
+local function UpdateToggleButton()
+    if not toggleButton then return end
+    local data = GetChannelData(OS.db.channelKey)
+    local a, b = data.short:match("^(%a%.)(%a%.)$")
+    toggleButton.label:SetText((a or data.short) .. "\n" .. (b or ""))
+    toggleButton.label:SetTextColor(data.color[1], data.color[2], data.color[3])
+    toggleButton.accent:SetColorTexture(data.color[1], data.color[2], data.color[3], 0.85)
+end
 
-    local channelData = GetChannelData(OS.db.channelKey)
-    channelButton:SetText("Canal : " .. channelData.label)
+-- Le bouton n'est visible que lorsque l'onglet General est affiché.
+UpdateToggleVisibility = function()
+    if not toggleButton then return end
+    toggleButton:SetShown(OS.state.enabled and IsGeneralTabActive() or false)
 end
 
 local function CycleChannel()
     local currentIndex = 1
-
     for i = 1, #OS.channels do
         if OS.channels[i].key == OS.db.channelKey then
             currentIndex = i
             break
         end
     end
-
-    currentIndex = currentIndex + 1
-    if currentIndex > #OS.channels then
-        currentIndex = 1
+    if not OS.channels[currentIndex].passthrough then
+        OS.db.lastNpcKey = OS.channels[currentIndex].key
     end
-
+    currentIndex = (currentIndex % #OS.channels) + 1
     OS.db.channelKey = OS.channels[currentIndex].key
-    UpdateChannelButtonText()
+    UpdateToggleButton()
+    RefreshActiveEditBoxHeader()
 end
+OS.CycleChannel = CycleChannel
 
-local function HidePanel()
-    if panel then
-        panel:Hide()
-    end
-    OS.db.panelOpen = false
-    UpdateLauncherVisualState()
-end
-
-local function ShowPanel()
-    if panel then
-        panel:Show()
-    end
-    OS.db.panelOpen = true
-    UpdateLauncherVisualState()
-
-    if editBox then
-        editBox:SetFocus()
-    end
-end
-
-local function TogglePanel()
-    if panel:IsShown() then
-        HidePanel()
+-- /pnj : bascule M.J. <-> PNJ (en reprenant le dernier mode PNJ utilisé,
+-- Say ou Yell).
+local function TogglePnjMode()
+    local data = GetChannelData(OS.db.channelKey)
+    if data.passthrough then
+        local last = OS.db.lastNpcKey
+        OS.db.channelKey = (last and not GetChannelData(last).passthrough) and last or "SAY"
     else
-        ShowPanel()
+        OS.db.lastNpcKey = data.key
+        OS.db.channelKey = "GM"
     end
+    UpdateToggleButton()
+    RefreshActiveEditBoxHeader()
+    OmegaHub.Print("Omega Speak : " .. GetChannelData(OS.db.channelKey).desc)
 end
+OS.TogglePnjMode = TogglePnjMode
 
--- //////////////////////////////////////////////////////////
--- UI Creation
--- //////////////////////////////////////////////////////////
-
-UpdateLauncherVisualState = function()
-    if not launcher then
-        return
-    end
-
-    if OS.db.panelOpen then
-        if launcher.icon then
-            launcher.icon:SetVertexColor(1.00, 0.92, 0.72, 1.00)
-        end
-        if launcher.bg then
-            launcher.bg:SetColorTexture(0.10, 0.08, 0.04, 0.98)
-        end
-        if launcher.glow then
-            launcher.glow:Show()
-        end
+local function AnchorToggleButton()
+    if not toggleButton then return end
+    toggleButton:ClearAllPoints()
+    local anchor = _G.EpsilonChatToggleButton or _G.ChatFrameChannelButton
+    if anchor then
+        toggleButton:SetPoint("TOP", anchor, "BOTTOM", 0, -2)
     else
-        if launcher.icon then
-            launcher.icon:SetVertexColor(1.00, 1.00, 1.00, 1.00)
-        end
-        if launcher.bg then
-            launcher.bg:SetColorTexture(0.04, 0.04, 0.04, 0.96)
-        end
-        if launcher.glow then
-            launcher.glow:Hide()
-        end
+        toggleButton:SetPoint("BOTTOMLEFT", DEFAULT_CHAT_FRAME, "TOPLEFT", -32, 0)
     end
 end
 
-local function CreateLauncher()
-    launcher = CreateFrame("Button", "OmegaSpeakLauncher", UIParent)
-    launcher:SetSize(36, 36)
-    launcher:SetPoint("CENTER", UIParent, "CENTER", OS.db.launcherX, OS.db.launcherY)
-    launcher:SetMovable(true)
-    launcher:EnableMouse(true)
-    launcher:RegisterForDrag("LeftButton")
-    launcher:SetClampedToScreen(true)
+local function CreateToggleButton()
+    local btn = CreateFrame("Button", "OmegaSpeakNpcToggleButton", UIParent)
+    btn:SetSize(24, 44)
+    btn:RegisterForClicks("LeftButtonUp")
 
-    local bg = launcher:CreateTexture(nil, "BACKGROUND")
+    local bg = btn:CreateTexture(nil, "BACKGROUND")
     bg:SetAllPoints()
-    bg:SetColorTexture(0.04, 0.04, 0.04, 0.96)
-    launcher.bg = bg
+    bg:SetColorTexture(0.05, 0.05, 0.05, 0.85)
 
-    local icon = launcher:CreateTexture(nil, "ARTWORK")
-    icon:SetPoint("TOPLEFT", launcher, "TOPLEFT", 4, -4)
-    icon:SetPoint("BOTTOMRIGHT", launcher, "BOTTOMRIGHT", -4, 4)
-    icon:SetTexture("Interface\\Icons\\Ability_Warrior_BattleShout")
-    icon:SetTexCoord(0, 1, 0, 1)
-    launcher.icon = icon
+    local border = btn:CreateTexture(nil, "BORDER")
+    border:SetPoint("TOPLEFT", -1, 1)
+    border:SetPoint("BOTTOMRIGHT", 1, -1)
+    border:SetColorTexture(0.82, 0.66, 0.20, 0.55)
+    border:SetDrawLayer("BACKGROUND", -1)
 
-    local borderTop = launcher:CreateTexture(nil, "ARTWORK")
-    borderTop:SetPoint("TOPLEFT", launcher, "TOPLEFT", 1, -1)
-    borderTop:SetPoint("TOPRIGHT", launcher, "TOPRIGHT", -1, -1)
-    borderTop:SetHeight(1)
-    borderTop:SetColorTexture(0.82, 0.66, 0.20, 1)
+    local accent = btn:CreateTexture(nil, "ARTWORK")
+    accent:SetPoint("BOTTOMLEFT", 2, 2)
+    accent:SetPoint("BOTTOMRIGHT", -2, 2)
+    accent:SetHeight(2)
+    btn.accent = accent
 
-    local borderBottom = launcher:CreateTexture(nil, "ARTWORK")
-    borderBottom:SetPoint("BOTTOMLEFT", launcher, "BOTTOMLEFT", 1, 1)
-    borderBottom:SetPoint("BOTTOMRIGHT", launcher, "BOTTOMRIGHT", -1, 1)
-    borderBottom:SetHeight(1)
-    borderBottom:SetColorTexture(0.82, 0.66, 0.20, 1)
-
-    local borderLeft = launcher:CreateTexture(nil, "ARTWORK")
-    borderLeft:SetPoint("TOPLEFT", launcher, "TOPLEFT", 1, -1)
-    borderLeft:SetPoint("BOTTOMLEFT", launcher, "BOTTOMLEFT", 1, 1)
-    borderLeft:SetWidth(1)
-    borderLeft:SetColorTexture(0.82, 0.66, 0.20, 1)
-
-    local borderRight = launcher:CreateTexture(nil, "ARTWORK")
-    borderRight:SetPoint("TOPRIGHT", launcher, "TOPRIGHT", -1, -1)
-    borderRight:SetPoint("BOTTOMRIGHT", launcher, "BOTTOMRIGHT", -1, 1)
-    borderRight:SetWidth(1)
-    borderRight:SetColorTexture(0.82, 0.66, 0.20, 1)
-
-    local glow = launcher:CreateTexture(nil, "OVERLAY")
-    glow:SetAllPoints()
-    glow:SetColorTexture(1.00, 0.82, 0.22, 0.12)
-    glow:Hide()
-    launcher.glow = glow
-
-    local hl = launcher:CreateTexture(nil, "HIGHLIGHT")
+    local hl = btn:CreateTexture(nil, "HIGHLIGHT")
     hl:SetAllPoints()
-    hl:SetColorTexture(1.0, 0.88, 0.30, 0.10)
+    hl:SetColorTexture(1.0, 0.88, 0.30, 0.15)
 
-    launcher:SetScript("OnDragStart", function(self)
-        if IsShiftKeyDown() then
-            self:StartMoving()
+    local label = btn:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    label:SetPoint("CENTER", 0, 1)
+    label:SetJustifyH("CENTER")
+    label:SetSpacing(2)
+    btn.label = label
+
+    btn:SetScript("OnClick", function(self)
+        CycleChannel()
+        PlaySound(SOUNDKIT.U_CHAT_SCROLL_BUTTON)
+        if GameTooltip:IsOwned(self) then
+            self:GetScript("OnEnter")(self)
         end
     end)
 
-    launcher:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-
-        local centerX = self:GetLeft() + (self:GetWidth() / 2)
-        local centerY = self:GetBottom() + (self:GetHeight() / 2)
-        local uiCenterX = UIParent:GetWidth() / 2
-        local uiCenterY = UIParent:GetHeight() / 2
-
-        OS.db.launcherX = centerX - uiCenterX
-        OS.db.launcherY = centerY - uiCenterY
-    end)
-
-    launcher:SetScript("OnClick", function()
-        TogglePanel()
-    end)
-
-    OS.Launcher = launcher
-
-    local mask = launcher:CreateMaskTexture()
-    mask:SetTexture("Interface\\CHARACTERFRAME\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
-    mask:SetAllPoints(launcher)
-
-    bg:AddMaskTexture(mask)
-    icon:AddMaskTexture(mask)
-    glow:AddMaskTexture(mask)
-    hl:AddMaskTexture(mask)
-    borderTop:AddMaskTexture(mask)
-    borderBottom:AddMaskTexture(mask)
-    borderLeft:AddMaskTexture(mask)
-    borderRight:AddMaskTexture(mask)
-
-    UpdateLauncherVisualState()
-end
-
-local function CreatePanel()
-    panel = CreateFrame("Frame", "OmegaSpeakPanel", UIParent)
-    panel:SetSize(420, 100)
-    panel:SetPoint("TOP", launcher, "BOTTOM", 0, -8)
-    panel:SetFrameStrata("DIALOG")
-    panel:SetClampedToScreen(true)
-    panel:SetMovable(true)
-    panel:EnableMouse(true)
-    panel:RegisterForDrag("LeftButton")
-    panel:Hide()
-
-    panel:SetScript("OnDragStart", function(self)
-        if IsShiftKeyDown() then
-            self:StartMoving()
+    btn:SetScript("OnEnter", function(self)
+        local data = GetChannelData(OS.db.channelKey)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Parole PNJ", 1, 1, 1)
+        GameTooltip:AddLine("Mode : " .. data.desc, data.color[1], data.color[2], data.color[3])
+        if data.passthrough then
+            GameTooltip:AddLine("Le chat General fonctionne normalement : tu écris en tant que joueur.", 0.8, 0.8, 0.8, true)
+        else
+            GameTooltip:AddLine("Ce que tu écris dans General est dit par le PNJ ciblé.", 0.8, 0.8, 0.8, true)
         end
-    end)
-
-    panel:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-    end)
-
-    local bg = panel:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    UI.ApplyWindowBackground(bg, 0.92)
-    panel.bg = bg
-
-    UI.ApplyBorder(panel)
-
-    local title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -12)
-    title:SetText("Omega Speak")
-    UI.ApplyTitle(title)
-    panel.title = title
-
-    local separator = panel:CreateTexture(nil, "ARTWORK")
-    separator:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -30)
-    separator:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -30)
-    separator:SetHeight(1)
-    UI.ApplySeparator(separator)
-
-    closeButton = UI.CreateCloseButton(panel, function()
-        HidePanel()
-    end)
-
-    -- Bouton paramètres (à gauche du bouton fermeture)
-    local settingsBtn = CreateFrame("Button", nil, panel)
-    settingsBtn:SetSize(16, 16)
-    settingsBtn:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -28, -8)
-    settingsBtn:SetFrameLevel(panel:GetFrameLevel() + 10)
-
-    local sbTex = settingsBtn:CreateTexture(nil, "ARTWORK")
-    sbTex:SetAllPoints()
-    sbTex:SetTexture("Interface/Icons/INV_Misc_Gear_01")
-    sbTex:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-
-    local sbHl = settingsBtn:CreateTexture(nil, "HIGHLIGHT")
-    sbHl:SetTexture("Interface/Buttons/ButtonHilight-Square")
-    sbHl:SetAllPoints()
-    sbHl:SetBlendMode("ADD")
-
-    settingsBtn:SetScript("OnEnter", function(self)
-        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
-        GameTooltip:AddLine("Paramètres", 0.95, 0.90, 0.78)
+        GameTooltip:AddLine("Clic : N.S. → N.Y. → M.J.", 0.6, 0.6, 0.6)
         GameTooltip:Show()
     end)
-    settingsBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
-    settingsBtn:SetScript("OnClick", function()
-        if OS.ToggleSettings then OS:ToggleSettings() end
-    end)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    OS.panel  = panel
-
-    editBox = UI.CreateStyledEditBox(panel, 396, 44, true)
-    editBox:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -40)
-    editBox:SetFontObject(ChatFontNormal)
-    editBox:SetMaxLetters(4000)
-
-    OS.editBox = editBox
-
-    editBox:SetScript("OnEscapePressed", function(self)
-        self:ClearFocus()
-        HidePanel()
-    end)
-
-    editBox:SetScript("OnEnterPressed", function(self)
-        if IsShiftKeyDown() then
-            self:Insert("\n")
-            return
-        end
-
-        local text = Trim(self:GetText())
-        if text ~= "" then
-            SendNpcSpeech(text)
-            self:SetText("")
-        end
-
-        -- Ne PAS reprendre le focus ici : le reprendre automatiquement
-        -- laissait la boite active en permanence, y compris apres un envoi.
-        -- Resultat : la touche Entree destinee a ouvrir le chat normal etait
-        -- interceptee par cette boite au lieu du chat, et tout ce qui etait
-        -- tape ensuite (en pensant ecrire ailleurs) repartait tout seul en
-        -- ".n sa ..." au prochain Entree. Le joueur doit desormais recliquer
-        -- explicitement dans la boite pour enchainer une nouvelle replique.
-        self:ClearFocus()
-    end)
-
-    channelButton = UI.CreatePanelButton(panel, 110, 20, "")
-    channelButton:SetPoint("TOPRIGHT", editBox, "BOTTOMRIGHT", 0, -6)
-    channelButton:SetScript("OnClick", function()
-        CycleChannel()
-    end)
-
-    UpdateChannelButtonText()
+    toggleButton = btn
+    OS.ToggleButton = btn
+    AnchorToggleButton()
+    UpdateToggleButton()
 end
 
 -- //////////////////////////////////////////////////////////
@@ -463,41 +405,53 @@ end
 -- //////////////////////////////////////////////////////////
 
 function OS:Enable()
-    if not launcher then
-        CreateLauncher()
-        CreatePanel()
-        launcher:ClearAllPoints()
-        launcher:SetPoint("CENTER", UIParent, "CENTER", OS.db.launcherX, OS.db.launcherY)
-        UpdateChannelButtonText()
-    end
+    OS.state.enabled = true
 
-    launcher:Show()
-    UpdateLauncherVisualState()
+    if not toggleButton then CreateToggleButton() end
+    AnchorToggleButton()
+    UpdateToggleButton()
+    UpdateToggleVisibility()
 
-    if OS.ApplySettings then OS:ApplySettings() end
+    InstallChatHooks()
 
-    if OS.db.panelOpen then ShowPanel() else HidePanel() end
+    -- Les fenêtres de chat sauvegardées ne sont restaurées qu'après le
+    -- chargement : on attend un peu avant de nettoyer l'ancien onglet.
+    C_Timer.After(2, function()
+        RemoveOldPnjTab()
+        UpdateToggleVisibility()
+    end)
 
     SLASH_OMEGASPEAK1 = "/ospeak"
     SlashCmdList["OMEGASPEAK"] = function(msg)
         msg = Trim(msg or "")
-        if msg == "" then TogglePanel() return end
+        if msg == "" then
+            CycleChannel()
+            OmegaHub.Print("Omega Speak : mode " .. GetChannelData(OS.db.channelKey).short)
+            return
+        end
         SendNpcSpeech(msg)
     end
 
+    SLASH_OMEGASPEAKPNJ1 = "/pnj"
+    SlashCmdList["OMEGASPEAKPNJ"] = function() TogglePnjMode() end
+
     OmegaHub:SetModuleLoaded("Omega_Speak", true)
     if not OmegaHub._startingUp then
-        OmegaHub.Print("Omega Speak activé.  |cffAAAAAA/ospeak [message]|r")
+        OmegaHub.Print("Omega Speak activé. Bouton |cffffd100N.S. / N.Y. / M.J.|r sous le E du chat.")
     end
 end
 
 function OS:Disable()
-    if panel  then panel:Hide()    end
-    if launcher then launcher:Hide() end
-    if OS.db  then OS.db.panelOpen = false end
+    OS.state.enabled = false
+    SetChatBubbleSuppressed(false)
+
+    if toggleButton then toggleButton:Hide() end
+    RefreshActiveEditBoxHeader()
 
     SLASH_OMEGASPEAK1 = nil
     SlashCmdList["OMEGASPEAK"] = nil
+    SLASH_OMEGASPEAKPNJ1 = nil
+    SlashCmdList["OMEGASPEAKPNJ"] = nil
 
     OmegaHub:SetModuleLoaded("Omega_Speak", false)
     OmegaHub.Print("Omega Speak désactivé.")
@@ -509,21 +463,27 @@ end
 
 local eventFrame = CreateFrame("Frame")
 eventFrame:RegisterEvent("PLAYER_LOGIN")
-eventFrame:SetScript("OnEvent", function()
+eventFrame:RegisterEvent("PLAYER_LOGOUT")
+eventFrame:SetScript("OnEvent", function(_, event)
+    if event == "PLAYER_LOGOUT" then
+        -- Ne jamais sauvegarder ChatBubble dans l'état "coupé".
+        SetChatBubbleSuppressed(false)
+        return
+    end
+
     OmegaSpeakDB = OmegaSpeakDB or {}
-    if OmegaSpeakDB.launcherX  == nil then OmegaSpeakDB.launcherX  = 0     end
-    if OmegaSpeakDB.launcherY  == nil then OmegaSpeakDB.launcherY  = 0     end
-    if OmegaSpeakDB.panelOpen  == nil then OmegaSpeakDB.panelOpen  = false  end
-    if OmegaSpeakDB.channelKey == nil then OmegaSpeakDB.channelKey = "SAY" end
-    OmegaSpeakDB.settings = OmegaSpeakDB.settings or {}
-    local _s = OmegaSpeakDB.settings
-    if _s.launcherSize  == nil then _s.launcherSize  = 36   end
-    if _s.textScale     == nil then _s.textScale     = 1.0  end
-    if _s.windowScale   == nil then _s.windowScale   = 1.0  end
-    if _s.windowOpacity == nil then _s.windowOpacity = 0.92 end
+    -- Par défaut : M.J. (chat normal), pour ne jamais faire parler un PNJ
+    -- par surprise à la première connexion.
+    if OmegaSpeakDB.channelKey == nil then OmegaSpeakDB.channelKey = "GM" end
+
+    -- Nettoyage de l'ancien lanceur / fenêtre (v1.x)
+    OmegaSpeakDB.launcherX = nil
+    OmegaSpeakDB.launcherY = nil
+    OmegaSpeakDB.panelOpen = nil
+    OmegaSpeakDB.settings  = nil
+
     OS.db = OmegaSpeakDB
 
-    -- Lie la référence du module au Hub pour Enable/Disable dynamique
     OmegaHub:RegisterModule({ name = "Omega_Speak", module = OS, version = OMEGA_SPEAK_VERSION })
 
     if OmegaHub:IsModuleEnabled("Omega_Speak") then

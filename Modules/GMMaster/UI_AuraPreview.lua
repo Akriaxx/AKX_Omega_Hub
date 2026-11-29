@@ -273,7 +273,9 @@ local function UpdateStatus()
         local detail = preview.kind == "anim" and "Animation " .. id
             or anim and anim > 0 and "Animation du client : " .. anim
             or "Aucune animation de modèle connue pour cette émote"
-        status:SetText("|cffffffff" .. (preview.kind == "emote" and "Émote " or "Animation ") .. id .. "|r\n"
+        local name = preview.kind == "emote" and GM.EmoteName and GM.EmoteName(id)
+        status:SetText("|cffffffff" .. (preview.kind == "emote" and "Émote " or "Animation ") .. id
+            .. (name and ("  ·  " .. name) or "") .. "|r\n"
             .. "|cffd7b35f" .. detail .. ". Le résultat dépend du squelette du PNJ ciblé.|r")
         return
     end
