@@ -809,20 +809,36 @@ do
         return function(text, cb)
             epsSent[#epsSent + 1] = text
             if text:match("^gobject spawn") then nextGuid = nextGuid + 1; cb(true, { "Spawned |Hgameobject_GUID:" .. nextGuid .. "|h[obj]|h" })
+            elseif text == "lookup object zzq_door_wood01" then cb(true, {
+                "|cff00ccff875690|r - |cffffffff|Hgameobject_entry:875690|h[[bfa 8.0] zzq_door_wood01_big.m2]|h|r - [Spawn]",
+                "875684 - [[bfa 8.0] zzq_door_wood01.m2] - [Spawn] - [Copy Entry]",
+                "You have reached the end of your lookup." })
             else cb(true, {}) end
         end
     end } }
+    -- Spawn : l'objet du serveur nommé d'après le fichier (lookup object),
+    -- pas « gobject spawn -display » qui prend un objet Blizzard au hasard.
+    assert(GM.EntryFromLookup({ "875684 - [[bfa 8.0] 8tr_ancientblood_tablet01.m2] - [Spawn]" }, "8tr_ancientblood_tablet01.m2") == 875684)
+    assert(GM.EntryFromLookup({ "1 - [x 8tr_ancientblood_tablet01_1566974.m2]" }, "8tr_ancientblood_tablet01.m2") == nil, "nom exact")
+    local wood = { kind = "m2", id = 101, fileid = 11, name = "zzq_door_wood01.m2", path = "world/generic/zzq_door_wood01.m2" }
+    GM:SpawnDisplay(wood)
+    assert(wood.entry == 875684 and last() == S("gobject spawn 875684"), tostring(last()))
+    GM:SpawnDisplay(wood); assert(epsSent[#epsSent] == "lookup object zzq_door_wood01" and #epsSent == 1, "lookup gardé")
+    local plank = { kind = "m2", id = -55, name = "zzq_plank.m2", path = "zzq_plank.m2" }
+    GM:SpawnDisplay(plank); assert(plank.entry == false and last() == S("gobject spawn -55"), "sans objet : par display")
+    epsSent = {}
     dw:SetKind("wmo"); dw.searchBox:SetText("zzq door"); dw:Search()
     assert(not dw.scene:IsShown() and not dw.sceneBg:IsShown() and not dw.sep:IsShown(), "WMO : colonne d'aperçu masquée")
     assert(dw.compact == true, "WMO : fenêtre resserrée sur la liste")
     assert(GMMasterDB.displayWorld.wmo == true and dw.worldToggle.text:find("oui"), "WMO : aperçu en jeu par défaut")
     dw.distBox:Type("15")
     dw.rows[1]:Click("LeftButton")
-    assert(epsSent[1] == "gobject spawn 103" and epsSent[2] == "gobject move 501 forwards 15", tostring(epsSent[2]))
+    assert(epsSent[1] == "lookup object zzq_door_hall" and epsSent[2] == "gobject spawn 103"
+        and epsSent[3] == "gobject move 501 forwards 15", tostring(epsSent[3]))
     assert(dw.world.guid == 501 and dw.keepBtn:IsShown())
-    key(dw, "UP"); assert(dw.cursor == 1 and #epsSent == 2, "pas de déplacement au premier")
+    key(dw, "UP"); assert(dw.cursor == 1 and #epsSent == 3, "pas de déplacement au premier")
     dw.rows[1]:Click("LeftButton")
-    assert(epsSent[3] == "gobject delete 501" and epsSent[4] == "gobject spawn 103" and dw.world.guid == 502, "remplace le précédent")
+    assert(epsSent[4] == "gobject delete 501" and epsSent[5] == "gobject spawn 103" and dw.world.guid == 502, "remplace le précédent")
     dw.keepBtn:Click(); assert(dw.world.guid == nil)
     dw.rows[1]:Click("LeftButton"); assert(dw.world.guid == 503 and epsSent[#epsSent - 1] == "gobject spawn 103", "gardé : pas supprimé")
     for _, t in ipairs(epsSent) do assert(t ~= "gobject delete 502") end

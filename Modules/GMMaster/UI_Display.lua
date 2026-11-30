@@ -457,6 +457,46 @@ local function GuidFromMessages(messages)
     end
 end
 
+-- ── ID d'objet du serveur ─────────────────────────────────────────────────
+-- « gobject spawn -display » pose un objet Blizzard qui porte ce modèle, sous
+-- son nom à lui (« cursed statue » pour une tablette). Le serveur a aussi un
+-- objet par fichier, nommé d'après lui (875684 = « [bfa 8.0]
+-- 8tr_ancientblood_tablet01.m2 ») ; le client Epsilon ne le connaît pas, on
+-- le demande par « lookup object <fichier> ». Gardé dans la fiche.
+
+local function StripCodes(text)
+    return (tostring(text or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+        :gsub("|H.-|h", ""):gsub("|h", ""))
+end
+
+--- ID de l'objet dont le nom contient exactement ce fichier, dans la
+--- réponse d'un « lookup object ». short : nom du fichier en minuscules.
+function GM.EntryFromLookup(messages, short)
+    local pattern = "%f[%w_]" .. short:gsub("%p", "%%%0") .. "%f[^%w_]"
+    for _, message in ipairs(messages or {}) do
+        local raw = tostring(message)
+        local text = StripCodes(raw)
+        if text:lower():find(pattern) then
+            local id = raw:match("gameobject_entry:(%d+)") or text:match("^%s*(%d+)")
+            if id then return tonumber(id) end
+        end
+    end
+end
+
+--- done(id) : ID d'objet du fichier, ou nil (on posera alors par display).
+--- Synchrone si EpsilonLib manque ou si la fiche a déjà été cherchée.
+function GM.FindObjectEntry(entry, done)
+    if entry.entry ~= nil then done(entry.entry or nil) return end
+    local short = tostring(entry.path or entry.name or ""):lower():gsub("\\", "/"):gsub("^.*/", "")
+    local term = short:gsub("%.[^.]*$", "")
+    if term == "" then done(nil) return end
+    local sent = SendCommand("lookup object " .. term, function(ok, messages)
+        entry.entry = ok and GM.EntryFromLookup(messages, short) or false
+        done(entry.entry or nil)
+    end)
+    if not sent then done(nil) end
+end
+
 local SetWorldStatus   -- défini avec les boutons, plus bas
 
 --- Pose la dernière demande, après avoir retiré l'objet précédent.
@@ -473,10 +513,10 @@ local function Pump()
         Pump()
     end
 
-    local function Spawn()
+    local function SpawnAs(id)
         local before = LastObject()
         SetWorldStatus("Pose de " .. entry.name .. "…")
-        local sent = SendCommand("gobject spawn " .. entry.id, function(ok, messages)
+        local sent = SendCommand("gobject spawn " .. id, function(ok, messages)
             if not ok then
                 Done("|cffdd5555Échec : " .. tostring(messages and messages[1] or "refus du serveur") .. "|r")
                 return
@@ -512,6 +552,10 @@ local function Pump()
             Settle()
         end)
         if not sent then Done("|cffdd5555Aperçu en jeu indisponible : EpsilonLib requis.|r") end
+    end
+
+    local function Spawn()
+        GM.FindObjectEntry(entry, function(id) SpawnAs(id or entry.id) end)
     end
 
     if world.guid then
@@ -726,7 +770,10 @@ GM.PreviewDisplay = ShowPreview
 
 function GM:SpawnDisplay(entry)
     if not entry or not entry.id then return false end
-    return self:RunMacro("gobject spawn " .. entry.id)
+    GM.FindObjectEntry(entry, function(id)
+        GM:RunMacro("gobject spawn " .. (id or entry.id))
+    end)
+    return true
 end
 
 function GM:MorphDisplay(entry)
