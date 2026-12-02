@@ -164,6 +164,7 @@ Modules\GMMaster\AuraVisuals.generated.lua
 Modules\GMMaster\EmoteAnimations.generated.lua
 Modules\GMMaster\CreatureDisplays.generated.lua
 Modules\GMMaster\ObjectFiles.generated.lua
+Modules\GMMaster\SpellNamesFR.generated.lua
 Modules\GMMaster\Commands.lua
 Modules\GMMaster\Core.lua
 Modules\GMMaster\Macros.lua

@@ -230,6 +230,53 @@ function GM.SpellInfo(id)
     end
 end
 
+-- Noms français (SpellNamesFR.generated.lua) : une seule chaîne
+-- « \n<id>\t<nom>\n… », consultée sans la découper en table.
+local frCache, frLowered = {}, nil
+
+--- Minuscules, y compris les capitales accentuées (É, À, Ç…) en UTF-8.
+function GM.LowerFR(text)
+    return (text:lower():gsub("\195([\128-\150\152-\158])", function(c)
+        return "\195" .. string.char(c:byte() + 32)
+    end))
+end
+
+--- Nom français d'un sort, s'il diffère du nom anglais du client.
+function GM.SpellNameFR(id)
+    id = tonumber(id)
+    local raw = GM.SpellNamesFRRaw
+    if not id or not raw then return nil end
+    local cached = frCache[id]
+    if cached == nil then
+        cached = raw:match("\n" .. id .. "\t([^\n]*)") or false
+        frCache[id] = cached
+    end
+    return cached or nil
+end
+
+--- Nom à afficher : le nom français s'il existe, sinon celui du client.
+function GM.SpellDisplayName(id)
+    return GM.SpellNameFR(id) or GM.SpellInfo(id)
+end
+
+--- ID des sorts dont le nom français contient le texte (sans tenir compte
+--- des majuscules ni des capitales accentuées). Liste triée par ID.
+function GM.SearchSpellsFR(query)
+    local results = {}
+    query = GM.LowerFR(Trim(query or ""))
+    if query == "" or not GM.SpellNamesFRRaw then return results end
+    frLowered = frLowered or GM.LowerFR(GM.SpellNamesFRRaw)
+    local pattern = "\n(%d+)\t[^\n]-" .. query:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0")
+    local pos = 1
+    while true do
+        local _, last, id = frLowered:find(pattern, pos)
+        if not id then break end
+        results[#results + 1] = tonumber(id)
+        pos = (frLowered:find("\n", last + 1, true) or #frLowered + 1)
+    end
+    return results
+end
+
 -- ── Tracker (ce qui a été appliqué) ───────────────────────────────────────
 
 local function CurrentTarget()
@@ -287,7 +334,7 @@ end
 --- Libellé lisible d'une entrée : nom du sort, cible.
 function GM:TrackedLabel(domain, entry)
     local v = entry.values
-    local name = self.SpellInfo(v.id)
+    local name = self.SpellDisplayName(v.id)
     local text = name and (name .. "  |cff888888" .. v.id .. "|r") or ("ID " .. (v.id or "?"))
     local who
     if v.target and v.target ~= "" then who = v.target

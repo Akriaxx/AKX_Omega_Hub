@@ -787,7 +787,7 @@ end
 --- Nom affiché : la note, sinon le nom du sort, sinon l'ID.
 function GM.AuraLabel(entry)
     if entry.note then return entry.note end
-    local name = GM.SpellInfo and GM.SpellInfo(entry.id)
+    local name = GM.SpellDisplayName and GM.SpellDisplayName(entry.id)
     return name or ("Aura " .. entry.id)
 end
 
@@ -884,7 +884,7 @@ end
 --- Libellé d'un favori émote / animation / cast : note, sinon nom connu, sinon type + ID.
 function GM.NpcActionLabel(kind, entry)
     if entry.note then return entry.note end
-    local name = kind == "emote" and GM.EmoteName(entry.id) or kind == "cast" and GM.SpellInfo and GM.SpellInfo(entry.id)
+    local name = kind == "emote" and GM.EmoteName(entry.id) or kind == "cast" and GM.SpellDisplayName and GM.SpellDisplayName(entry.id)
     local spec = GM.NPC_ACTIONS[kind]
     return name or ((spec and spec.label or "") .. " " .. entry.id)
 end

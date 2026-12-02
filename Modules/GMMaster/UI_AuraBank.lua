@@ -163,7 +163,7 @@ local function UpdatePreview()
         local spec = GM.NPC_ACTIONS[bank.kind]
         local id = InputID()
         if id then
-            local name = bank.kind == "cast" and GM.SpellInfo(id) or bank.kind == "emote" and GM.EmoteName(id)
+            local name = bank.kind == "cast" and GM.SpellDisplayName(id) or bank.kind == "emote" and GM.EmoteName(id)
             preview:SetText((name and name .. "  ·  " or "") .. "." .. spec.command:format(id))
         elseif bank.kind == "emote" then
             preview:SetText("Tapez un ID ou un nom (danse, dance, forge…), puis cliquez un résultat.")
@@ -178,7 +178,7 @@ local function UpdatePreview()
         return
     end
     local name, icon = GM.SpellInfo(id)
-    local caption = tonumber(idBox:GetText()) and name or tostring(id)
+    local caption = tonumber(idBox:GetText()) and (GM.SpellNameFR(id) or name) or tostring(id)
     preview:SetText(name and ((icon and ("|T" .. icon .. ":14|t ") or "") .. "|cffffffff" .. caption .. "|r") or "|cff888888Sort inconnu|r")
 end
 
@@ -494,8 +494,16 @@ SearchSpells = function()
         Refresh()
         return
     end
+    -- Noms français d'abord (fichier généré), puis noms du client déjà lus.
+    local seen = {}
+    bank.searchSeen = seen
+    for _, id in ipairs(GM.SearchSpellsFR(query)) do
+        seen[id] = true
+        bank.searchResults[#bank.searchResults + 1] = { id = id, who = bank.newWho }
+    end
     for id, name in pairs(spellNames) do
-        if tostring(id):find(query, 1, true) or name:find(query, 1, true) then
+        if not seen[id] and (tostring(id):find(query, 1, true) or name:find(query, 1, true)) then
+            seen[id] = true
             bank.searchResults[#bank.searchResults + 1] = { id = id, who = bank.newWho }
         end
     end
@@ -507,17 +515,22 @@ searchFrame:SetScript("OnUpdate", function()
     if not bank.searchQuery or (bank.kind ~= "aura" and bank.kind ~= "cast") or scanID > SCAN_MAX then return end
     local query = bank.searchQuery
     local stop = math.min(scanID + 999, SCAN_MAX)
+    bank.searchSeen = bank.searchSeen or {}
+    local seen = bank.searchSeen
     for id = scanID, stop do
         local name = GM.SpellInfo(id)
         if name then
             name = string.lower(name)
             spellNames[id] = name
-            if tostring(id):find(query, 1, true) or name:find(query, 1, true) then
+            if not seen[id] and (tostring(id):find(query, 1, true) or name:find(query, 1, true)) then
+                seen[id] = true
                 bank.searchResults[#bank.searchResults + 1] = { id = id, who = bank.newWho }
             end
         end
     end
     scanID = stop + 1
+    -- Les résultats français couvrent tous les ID : on retrie une fois le parcours fini.
+    if scanID > SCAN_MAX then table.sort(bank.searchResults, function(a, b) return a.id < b.id end) end
     bank.searchRunning = scanID <= SCAN_MAX
     Refresh()
 end)

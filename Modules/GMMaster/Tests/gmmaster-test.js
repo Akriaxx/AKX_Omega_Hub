@@ -85,7 +85,7 @@ OmegaHub = { _startingUp = true, Print = noop,
 SlashCmdList = {}
 
 dofile("UI/UI.lua")
-for _, file in ipairs({ "Version", "Abbrev.generated", "AuraVisuals.generated", "EmoteAnimations.generated", "CreatureDisplays.generated", "ObjectFiles.generated", "Commands", "Core", "Macros", "UI_Panel", "UI_Bar", "UI_AuraBank", "UI_AuraPreview", "UI_Display", "UI_Home" }) do dofile("Modules/GMMaster/" .. file .. ".lua") end
+for _, file in ipairs({ "Version", "Abbrev.generated", "AuraVisuals.generated", "EmoteAnimations.generated", "CreatureDisplays.generated", "ObjectFiles.generated", "SpellNamesFR.generated", "Commands", "Core", "Macros", "UI_Panel", "UI_Bar", "UI_AuraBank", "UI_AuraPreview", "UI_Display", "UI_Home" }) do dofile("Modules/GMMaster/" .. file .. ".lua") end
 for _, f in ipairs(frames) do
     if f.events.PLAYER_LOGIN then f.scripts.OnEvent(f, "PLAYER_LOGIN") end
 end
@@ -631,6 +631,19 @@ assert(last() == S("modify anim 145"))
 bankUI.tabs.aura:Click(); assert(bankUI.previewColumn:IsShown() and #bankList == 2)
 SlashCmdList.OMEGAGMMASTER("emotes"); assert(bankUI.kind == "emote")
 SlashCmdList.OMEGAGMMASTER("auras"); assert(bankUI.kind == "aura" and bankUI:IsShown())
+-- Noms français des sorts (SpellName frFR) : affichage et recherche
+assert(GM.SpellNameFR(133) == "Boule de feu" and GM.SpellNameFR(1234) == nil)
+assert(GM.AuraLabel({ id = 133 }) == "Boule de feu" and GM.AuraLabel({ id = 1234 }) == "Flamme", "français, sinon nom du client")
+local frHits = GM.SearchSpellsFR("ÉCLAIR DE GIVRE")
+assert(frHits[1] == 11 and frHits[2] == 116, "capitales accentuées ignorées, tri par ID")
+assert(GM.SearchSpellsFR("boule de feu")[1] == 133)
+local magic = GM.SearchSpellsFR("(étourdi, impossible")
+assert(magic[1] == 300332 and magic[2] == 301895, "caractères spéciaux pris tels quels")
+assert(GM.SearchSpellsFR("en boucle à 0%")[1], "% pris tel quel")
+assert(#GM.SearchSpellsFR("") == 0 and #GM.SearchSpellsFR("zzqqxx") == 0)
+bankUI.idBox:Type("éclair de givre")
+assert(bankUI.rows[1].entry.id == 11 and bankUI.rows[1].text.text:find("Éclair de givre des âges", 1, true), "recherche française dans la banque")
+bankUI.idBox:Type("")
 
 -- Onglets : jamais plus de 5 sections par domaine
 for _, group in ipairs(GM.Groups) do assert(#group.sections <= 5, group.key) end
