@@ -10,7 +10,7 @@ local WIDTH_MARGIN,DEFAULT_WIDTH,SEP=1,6,":"
 local sub={id='test',passage=true,shape='polygon',x=0,y=0,facing=0,mapID=1,enabled=true,regionReady=true,
   points={{x=-5,y=-5},{x=5,y=-5},{x=5,y=5},{x=-5,y=5}},auras={{id=111,source='phase'},{id=222,source='personal'}}}
 local zone={id='z',name='Z',creator='Tester',subZones={test=sub},places={}}
-local db={zones={z=zone},themes={},countries={}}
+local db={zones={z=zone},themes={},continents={},univers={},countries={}}
 ZoneGateDB=db
 local function EnsureDB() return db end
 local function MyName() return 'Tester' end
@@ -26,6 +26,11 @@ function GetTime() return now end
 function wipe(t) for k in pairs(t) do t[k]=nil end return t end
 function ZG:FindPlace() end
 function ZG:FindSubZone(id) for _,z in pairs(db.zones) do if z.subZones[id] then return z.subZones[id],z end end end
+CreateFrame=CreateFrame or function() return {SetScript=function() end} end
+C_UnitAuras=C_UnitAuras or {GetPlayerAuraBySpellID=function() return {} end}
+local Host={Info=function(m) OmegaHub.Print(m) end,Son=function() end,SonFichier=function() end}
+function ZG:VoitTout() return true end
+function ZG:BatimentDe() end
 ${real}
 local function count(verb,id) local n=0;for _,c in ipairs(commands) do if c=='.'..verb..' '..id..' self' then n=n+1 end end;return n end
 -- Connexion dans le périmètre : rien pendant le délai de chargement, puis les deux auras.
@@ -69,7 +74,7 @@ return {pack=PackState,apply=ApplyStateLine}
 ]==]))()
 function strsplit(sep,s) local t={};for v in (s..sep):gmatch("(.-)"..sep) do t[#t+1]=v end;return (unpack or table.unpack)(t) end
 local wire=net.pack()
-ZoneGateDB={zones={},themes={},countries={}}
+ZoneGateDB={zones={},themes={},continents={},univers={},countries={}}
 for line in wire:gmatch("[^\\n]+") do net.apply(line,"Remote") end
 local got=ZoneGateDB.zones.z.subZones.test.auras
 assert(#got==2 and got[1].id==111 and got[1].source=='phase' and got[2].id==222 and got[2].source=='personal','auras travel with the passage')

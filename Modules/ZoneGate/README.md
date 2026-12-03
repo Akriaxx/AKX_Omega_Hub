@@ -2,6 +2,16 @@
 
 Ouvrir `/crossings` (les anciennes commandes `/oche` et `/ocheck` restent valables). Les identifiants internes `ZoneGate` et le préfixe réseau restent inchangés.
 
+## Version 1.9.0 : les nouveautés des Contes Malveillants
+
+Le noyau (`Core.lua`) est repris de l'overlay Les Contes Malveillants ; ce qui est propre à Omega tient dans `ZG.Host`. Là où la suite de ce fichier dit autre chose, cette section prime.
+
+- **Continents et univers** : un continent range des pays, un univers réunit des continents (menu « Univers » de la fiche Continent). La planche de l'univers n'existe que dans l'overlay.
+- **Contour de région, portes, bâtiments, pièces et étages** : un lieu naît avec sa zone. Les étages se distinguent par l'altitude que donne le serveur Epsilon.
+- **Carte des zones** dans le panneau : sommets à déplacer, à insérer et à souder entre deux zones.
+- **Carte du joueur** (M) : continent, pays, région, bâtiment. Elle montre votre position ; les noms sont dans l'infobulle.
+- **Brouillard** : on ne voit que ce qu'on a approché à moins de 60 yards. Les MJ du Journal de quête et les auteurs d'une région voient tout. Réglages dans `Core.lua` : `ZG.BROUILLARD` et `ZG.RAYON_DE_VUE`.
+
 ## Pays, régions, lieux et passages
 
 - **Pays** : un classeur qui range les régions dans la colonne de gauche. Il n’apparaît jamais dans la bannière. Supprimer un pays conserve ses régions, qui passent dans « Sans pays ».

@@ -23,9 +23,9 @@ end
 ZoneGate.SepLabels={none="None",single="Single",double="Double"}
 ZoneGate.FrameLabels={none="None",box="Box",ornate="Ornate"}
 local own=ZoneGate:CreateStudioTheme(ZoneGate.StudioPresets[3])
-ZoneGateDB={zones={},themes={[own.id]=own}}
+ZoneGateDB={zones={},countries={},continents={},univers={},themes={[own.id]=own}}
 local wire=net.pack()
-ZoneGateDB={zones={},themes={}}
+ZoneGateDB={zones={},countries={},continents={},univers={},themes={}}
 net.apply(wire,"Remote")
 local received=ZoneGateDB.themes[own.id]
 assert(received.design=="sumi" and received.motion=="split" and received.placement=="center" and received.bannerWidth==600)

@@ -29,6 +29,11 @@ function ARC.CAST(_,id) casts[#casts+1]='personal:'..id end
 function ARC.STOP(_,id) casts[#casts+1]='stop:'..id end
 function ZG:GetPlayerPose() return px,py,0,map end
 function GetTime() return 100 end
+CreateFrame=CreateFrame or function() return {SetScript=function() end} end
+C_UnitAuras=C_UnitAuras or {GetPlayerAuraBySpellID=function() return {} end}
+local Host={Info=function(m) OmegaHub.Print(m) end,Son=function() end,SonFichier=function() end}
+function ZG:VoitTout() return true end
+function ZG:BatimentDe() end
 ${real}
 function ZG:TriggerCrossing() end
 local function tick(x) px=x;ZG:Tick() end
@@ -76,9 +81,9 @@ return {pack=PackState,apply=ApplyStateLine}
 ]==]))()
 function strsplit(sep,s) local t={};for v in (s..sep):gmatch("(.-)"..sep) do t[#t+1]=v end;return table.unpack(t) end
 sky.arcVault='personal';sky.aliases={old=true};sub.leavePlace='cave'
-ZoneGateDB={zones={z={id='z',name='Z',creator='Tester',countryId='c1',subZones={p1=sub},places={sky=sky}}},themes={},countries={c1={id='c1',name='Royaume',creator='Tester'}}}
+ZoneGateDB={zones={z={id='z',name='Z',creator='Tester',countryId='c1',subZones={p1=sub},places={sky=sky}}},themes={},continents={},univers={},countries={c1={id='c1',name='Royaume',creator='Tester'}}}
 local lines={};for l in net.pack():gmatch('[^\\n]+') do lines[#lines+1]=l end
-ZoneGateDB={zones={},themes={},countries={}}
+ZoneGateDB={zones={},themes={},continents={},univers={},countries={}}
 for _,l in ipairs(lines) do net.apply(l,'Remote') end
 local z=ZoneGateDB.zones.z
 assert(ZoneGateDB.countries.c1.name=='Royaume' and z.countryId=='c1','country and filing sync')
@@ -88,9 +93,9 @@ local pass=z.subZones.p1
 assert(pass.enterPlace=='sky' and pass.leavePlace=='cave' and pass.shape=='line' and pass.creator=='Remote')
 -- Named border points travel with the perimeter.
 sub.shape='polygon';sub.points={{x=1,y=2,name='Gué du Nord'},{x=3,y=4}};sub.borders={{name='Frontière Nord',from=2,to=1,forward=false}}
-ZoneGateDB={zones={z={id='z',name='Z',creator='Tester',subZones={p1=sub},places={sky=sky}}},themes={},countries={}}
+ZoneGateDB={zones={z={id='z',name='Z',creator='Tester',subZones={p1=sub},places={sky=sky}}},themes={},continents={},univers={},countries={}}
 lines={};for l in net.pack():gmatch('[^\\n]+') do lines[#lines+1]=l end
-ZoneGateDB={zones={},themes={},countries={}}
+ZoneGateDB={zones={},themes={},continents={},univers={},countries={}}
 for _,l in ipairs(lines) do net.apply(l,'Remote') end
 local pts=ZoneGateDB.zones.z.subZones.p1.points
 assert(pts[1].name=='Gué du Nord' and pts[2].name==nil and pts[2].x==3,'border names sync')

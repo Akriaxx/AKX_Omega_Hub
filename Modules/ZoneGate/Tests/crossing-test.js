@@ -21,6 +21,11 @@ function ZG:FindPlace(id) if id and places[id] then return places[id],zone end e
 function ZG:ResolveTheme() return {} end
 function ZG:ResolveBannerText(place) return 'Region',place.name end
 function ZG:ShowBanner(_,subtitle) banners[#banners+1]=subtitle end
+CreateFrame=CreateFrame or function() return {SetScript=function() end} end
+C_UnitAuras=C_UnitAuras or {GetPlayerAuraBySpellID=function() return {} end}
+local Host={Info=function(m) OmegaHub.Print(m) end,Son=function() end,SonFichier=function() end}
+function ZG:VoitTout() return true end
+function ZG:BatimentDe() end
 ${real}
 function ZG:PlayCrossingSound(_,direction) sounds[#sounds+1]=direction end
 local function tick(x,y) px=x;py=y or 0;ZG:Tick() end

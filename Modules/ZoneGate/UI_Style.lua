@@ -166,3 +166,127 @@ function UI.OpenContextMenu(owner,items,width)
     m.catcher:Show();m:Show();m:Render()
     return m
 end
+
+-- ── Fenêtres ───────────────────────────────────────────────────────────────
+-- Une fenêtre au style d'Omega : en-tête (titre, sous-titre, croix), place
+-- retenue par personnage, touche Échap. Le contenu se pose dans f.contenu.
+local EN_TETE = 52
+function UI.Fenetre(cle, titre, largeur, hauteur)
+    local nom = "ZoneGateFenetre_" .. cle:gsub("[^%w]", "_")
+    local f = CreateFrame("Frame", nom, UIParent)
+    f:SetSize(largeur, hauteur)
+    f:SetPoint("CENTER")
+    f:SetFrameStrata("HIGH")
+    f:SetMovable(true); f:SetClampedToScreen(true); f:EnableMouse(true)
+    f:RegisterForDrag("LeftButton")
+    UI.Surface(f)
+    f.insetHaut, f.insetBas = EN_TETE, 6
+
+    f.titre = f:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    f.titre:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -9)
+    UI.ApplyTitle(f.titre)
+    f.sousTitre = f:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    f.sousTitre:SetPoint("TOPLEFT", f, "TOPLEFT", 16, -32)
+    UI.ApplyMutedText(f.sousTitre)
+    local filet = f:CreateTexture(nil, "ARTWORK")
+    filet:SetPoint("TOPLEFT", 4, -(EN_TETE - 2)); filet:SetPoint("TOPRIGHT", -4, -(EN_TETE - 2))
+    filet:SetHeight(1); UI.ApplySeparator(filet)
+    function f:Titre(t) self.titre:SetText(t or "") end
+    function f:SousTitre(t) self.sousTitre:SetText(t or "") end
+    f:Titre(titre)
+
+    f.contenu = CreateFrame("Frame", nil, f)
+    f.contenu:SetPoint("TOPLEFT", f, "TOPLEFT", 12, -EN_TETE)
+    f.contenu:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -12, 6)
+    -- Au-dessus du contenu : il peut remonter sous l'en-tête (voir UI.Habiller).
+    local croix = UI.CreateCloseButton(f, function() f:Hide() end)
+    if croix then croix:SetFrameLevel(f:GetFrameLevel() + 20) end
+
+    local function Places()
+        ZoneGateCharDB = ZoneGateCharDB or {}
+        ZoneGateCharDB.fenetres = ZoneGateCharDB.fenetres or {}
+        return ZoneGateCharDB.fenetres
+    end
+    f:SetScript("OnDragStart", f.StartMoving)
+    f:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        local point, _, relPoint, x, y = self:GetPoint()
+        Places()[cle] = { point, relPoint, x, y }
+    end)
+    f:HookScript("OnShow", function(self)
+        local p = not self.placee and Places()[cle]
+        self.placee = true
+        if p then self:ClearAllPoints(); self:SetPoint(p[1], UIParent, p[2], p[3], p[4]) end
+    end)
+    f:Hide()
+    UISpecialFrames = UISpecialFrames or {}; table.insert(UISpecialFrames, nom)
+    return f
+end
+
+-- L'infobulle de la carte : celle du jeu.
+function UI.Infobulle() return GameTooltip end
+
+function UI.Habiller(frame, cle, titre, rogne)
+    rogne = rogne or 0
+    local largeur, hauteur = frame:GetWidth(), frame:GetHeight()
+    local f = UI.Fenetre(cle, titre, largeur + 24, hauteur)
+    local function Haut(h) return h - rogne + (f.insetHaut or 0) + (f.insetBas or 0) end
+    f:SetHeight(Haut(hauteur))
+    f:SetFrameStrata(frame:GetFrameStrata() or "HIGH")
+    f.crossings = frame
+    frame.fenetre = f
+
+    -- Les methodes d'origine, prises AVANT de les recouvrir.
+    local Show, SetPoint, ClearAllPoints = frame.Show, frame.SetPoint, frame.ClearAllPoints
+    frame:SetParent(f.contenu)
+    ClearAllPoints(frame)
+    SetPoint(frame, "TOPLEFT", f.contenu, "TOPLEFT", 0, rogne)
+    frame:SetSize(largeur, hauteur)
+    Show(frame)
+
+    function frame:Show() f:Show() end
+    function frame:Hide() f:Hide() end
+    function frame:IsShown() return f:IsShown() end
+    function frame:IsVisible() return f:IsVisible() end
+    function frame:SetShown(v) if v then f:Show() else f:Hide() end end
+    function frame:SetScale(e) f:SetScale(e) end
+    function frame:GetScale() return f:GetScale() end
+    function frame:SetPoint(...)
+        -- Les ancrages relatifs a la fenetre elle-meme n'ont plus de sens.
+        local _, rel = ...
+        if rel == frame then return end
+        f:SetPoint(...)
+    end
+    function frame:ClearAllPoints() f:ClearAllPoints() end
+    function frame:StartMoving() f:StartMoving() end
+    -- Lacher passe par le OnDragStop de la fenetre LCM : c'est lui qui retient
+    -- la place.
+    function frame:StopMovingOrSizing()
+        local script = f:GetScript("OnDragStop")
+        if script then script(f) else f:StopMovingOrSizing() end
+    end
+    function frame:SetFrameStrata(s) f:SetFrameStrata(s) end
+    -- Une fenetre qui change de taille (l'atelier passe a 1280 x 760 apres
+    -- coup) emmene son cadre avec elle.
+    local SetSize, SetWidth, SetHeight = frame.SetSize, frame.SetWidth, frame.SetHeight
+    function frame:SetSize(l, h)
+        SetSize(frame, l, h)
+        f:SetSize(l + 24, Haut(h))
+    end
+    function frame:SetWidth(l) SetWidth(frame, l) f:SetWidth(l + 24) end
+    function frame:SetHeight(h)
+        SetHeight(frame, h)
+        f:SetHeight(Haut(h))
+    end
+    function frame:SetClampedToScreen(v) f:SetClampedToScreen(v) end
+    -- Le glisser d'origine a capture la methode StartMoving de la fenetre
+    -- Crossings AVANT l'habillage : il deplacerait le contenu dans son cadre.
+    -- On le rebranche sur la fenetre LCM, qui retient sa place.
+    if frame:GetScript("OnDragStart") then
+        frame:SetScript("OnDragStart", function() f:StartMoving() end)
+        frame:SetScript("OnDragStop", function() frame:StopMovingOrSizing() end)
+    end
+    -- Le titre de la couronne, pour qui veut le changer en cours de route.
+    function frame:Titre(t) f:Titre(t) end
+    return f
+end

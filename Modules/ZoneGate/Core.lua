@@ -1,5 +1,8 @@
 -- ============================================================
---  Zone Gate — Core
+--  Crossings — Core
+--  Noyau commun avec l'overlay Les Contes Malveillants. Ce qui est
+--  propre à Omega est dans ZG.Host.
+--
 --  Pays (classeur de rangement) › Région (= Zone) › Lieux.
 --  Une région porte ses lieux (nom, bannière, effets, découverte)
 --  et ses passages (zone.subZones) : de la géométrie seule —
@@ -23,11 +26,50 @@ _G.ZoneGate = ZG
 
 ZG.name = "ZoneGate"
 
+-- Ce que le noyau (commun avec Les Contes Malveillants) demande a son addon.
+-- Tout ce qui est propre a Omega est ici : le reste se met a jour d'un bloc.
+local Host = {}
+ZG.Host = Host
+
+function Host.Info(text) OmegaHub.Print(text) end
+
+-- MJ : la liste des MJ du module Journal de quete.
+function Host.IsMaster()
+    if not (Quest and Quest.IsMJ and Quest.mjDB) then return false end
+    local ok, mj = pcall(Quest.IsMJ, Quest)
+    return ok and mj == true
+end
+
+function Host.Son(id, channel)
+    if not PlaySound then return false end
+    local ok, played = pcall(PlaySound, id, channel)
+    return ok and played and true or false
+end
+
+function Host.SonFichier(file, channel)
+    if PlaySoundFile then pcall(PlaySoundFile, file, channel) end
+end
+
+-- Position donnee par le serveur Epsilon (x nord, y ouest, altitude, carte).
+-- L'altitude d'UnitPosition vaut toujours zero : sans elle, pas d'etages.
+local function ServerPosition()
+    if not (C_Epsilon and C_Epsilon.GetPosition) then return nil end
+    local ok, x, y, z, map = pcall(C_Epsilon.GetPosition)
+    if not ok or type(x) ~= "number" or type(y) ~= "number" then return nil end
+    return x, y, tonumber(z), tonumber(map)
+end
+
+Host.DeplacementForce = {
+    Position = function() return ServerPosition() end,
+    Altitude = function() return (select(3, ServerPosition())) end,
+    CarteGPS = function() return (select(4, ServerPosition())) end,
+}
+
 local TICK_INTERVAL = 0.25   -- cohérent avec les tickers de Survive (Lantern/Torch)
 local WIDTH_MARGIN   = 1.0   -- yards de tolérance (pas de poll / bord de la région)
 local DEFAULT_WIDTH   = 6
 local MAX_WIDTH        = 500  -- yards — de quoi couvrir l'entrée d'un village entier
-local MAX_REGION_POINTS = 1500 -- grandes régions : jusqu'à ≈ 20 Ko par périmètre, envoyés au rythme toléré (voir PumpSend)
+local MAX_REGION_POINTS = 1500 -- grandes régions : jusqu'à ≈ 20 Ko par périmètre, envoyés par la file commune (voir QueueSend)
 
 -- ── Thèmes de bannière ──────────────────────────────────────────────────────
 -- Trois polices Blizzard natives ("classique", "abîmé/combat" Skurri,
@@ -215,6 +257,8 @@ local function EnsureDB()
     ZoneGateDB.zones = ZoneGateDB.zones or {}
     ZoneGateDB.themes = ZoneGateDB.themes or {}
     ZoneGateDB.countries = ZoneGateDB.countries or {}
+    ZoneGateDB.continents = ZoneGateDB.continents or {}
+    ZoneGateDB.univers = ZoneGateDB.univers or {}
     for _, zone in pairs(ZoneGateDB.zones) do
         zone.subZones = zone.subZones or {}
         zone.places = zone.places or {}
@@ -224,9 +268,7 @@ end
 
 function ZG:GetDB() return EnsureDB() end
 
--- Connaissance des joueurs : par personnage, pas par compte (OS2DB sert de
--- modèle — voir Modules/Survive/Core/Launcher.lua:409-411 pour le même
--- principe de set "[clé] = true" débloqué au fil du jeu).
+-- Connaissance des joueurs : par personnage, pas par compte.
 -- Deux connaissances INDÉPENDANTES par personnage : le nom de la région et
 -- le nom du lieu (learnedSubZones, clé = id du lieu). Elles se débloquent
 -- séparément (voir SendZoneGrant / SendPlaceGrant) — d'où les 4 combinaisons
@@ -240,13 +282,57 @@ end
 
 -- ── Position / facing joueur ───────────────────────────────────────────────
 
--- Renvoie x, y, facing (radians), instanceID — ou rien si indisponible.
+-- Renvoie x, y, facing (radians), instanceID, z — ou rien si indisponible.
 -- Attention à l'ordre de retour de UnitPosition : y avant x.
+--
+-- `z` (l'altitude) vient en dernier parce qu'elle ne sert qu'aux INTÉRIEURS :
+-- une zone à ciel ouvert a une hauteur infinie, exprès — survoler sa région,
+-- c'est encore y être. Seuls les bâtiments ont une tranche d'altitude, et
+-- quand l'altitude est introuvable on ne la fait pas valoir (voir
+-- DansLaTranche) : une zone qu'on ne sait pas situer en hauteur ne doit pas
+-- se refermer sur le joueur.
+--
+-- Sur une carte d'instance (nos cartes de campagne), UnitPosition ne repond
+-- pas. On prend alors la position serveur que LCM sait lire
+-- (DeplacementForce : C_Epsilon.GetPosition, sinon la derniere reponse de
+-- `.gps`). Elle compte dans le MEME repere que UnitPosition — X serveur vers
+-- le nord, Y vers l'ouest, la carte serveur en guise d'instance — donc un
+-- passage pose par une source se mesure avec l'autre. La position « carte »
+-- (fraction x taille de carte) n'est volontairement PAS utilisee : elle ne
+-- compte pas dans la meme unite.
+--
+-- L'ALTITUDE, elle, ne vient PAS de UnitPosition : son troisième retour vaut
+-- toujours zéro. C'est ce qui faisait que les tranches des bâtiments ne
+-- servaient à rien en jeu alors qu'elles marchaient au banc (3 novembre
+-- 2026) : le banc, lui, posait une vraie altitude, le jeu posait zéro
+-- partout, et tous les sols se retrouvaient au même étage. Elle vient donc
+-- du serveur, par le même chemin que la position d'instance. Introuvable,
+-- elle vaut nil — ce que DansLaTranche sait traiter, là où un faux zéro
+-- mentirait.
+local function AltitudeServeur()
+    local DF = Host.DeplacementForce
+    if not DF then return nil end
+    if DF.Altitude then return DF.Altitude() end
+    if not DF.Position then return nil end
+    local _, _, gz = DF.Position("gps")
+    return gz
+end
+
 function ZG:GetPlayerPose()
-    local py, px, _, instanceID = UnitPosition("player")
-    if not px then return nil end
-    local facing = GetPlayerFacing() or 0
-    return px, py, facing, instanceID
+    local facing = (GetPlayerFacing and GetPlayerFacing()) or 0
+    local py, px, pz, instanceID = UnitPosition("player")
+    if px then
+        local gz = AltitudeServeur()
+        -- Un client qui renseignerait vraiment ce z garde raison : on ne
+        -- l'écarte que lorsqu'il vaut le zéro qui ne veut rien dire.
+        if gz == nil and pz and pz ~= 0 then gz = pz end
+        return px, py, facing, instanceID, gz
+    end
+    local DF = Host.DeplacementForce
+    if not (DF and DF.Position) then return nil end
+    local gx, gy, gz = DF.Position("gps")
+    if not gx then return nil end
+    return gy, gx, facing, DF.CarteGPS and DF.CarteGPS() or nil, gz
 end
 
 -- ── CRUD Pays (classeurs) ─────────────────────────────────────────────────
@@ -256,12 +342,234 @@ end
 local function NewId(prefix) return prefix .. time() .. "_" .. math.random(1000, 9999) end
 local function Clean(s) return (tostring(s or ""):match("^%s*(.-)%s*$")) or "" end
 
-function ZG:CreateCountry(name)
+-- ── CRUD Continents (classeurs de classeurs) ─────────────────────────────
+-- Un continent range des PAYS comme un pays range des régions : c'est un
+-- cran de plus dans l'arbre, et rien d'autre. Il ne porte ni tracé, ni aura,
+-- ni bannière — il n'a pas de géographie à lui, seulement celle de ce qu'il
+-- contient.
+
+function ZG:CreateContinent(name)
+    name = Clean(name)
+    if name == "" then name = "Nouveau continent" end
+    local db = EnsureDB()
+    local id = NewId("ct_")
+    db.continents[id] = { id = id, name = name, creator = MyName() }
+    ZG:ScheduleBroadcast()
+    return db.continents[id]
+end
+
+function ZG:GetContinent(id)
+    return id and EnsureDB().continents[id] or nil
+end
+
+function ZG:GetContinentList()
+    local list = {}
+    for _, continent in pairs(EnsureDB().continents) do list[#list + 1] = continent end
+    table.sort(list, function(a, b) return (a.name or ""):lower() < (b.name or ""):lower() end)
+    return list
+end
+
+function ZG:RenameContinent(id, name)
+    local continent = ZG:GetContinent(id)
+    if not continent or continent.creator ~= MyName() then return end
+    continent.name = name or ""
+    ZG:ScheduleBroadcast()
+end
+
+-- Les pays du continent supprimé restent intacts, simplement sans continent —
+-- comme les régions d'un pays supprimé.
+function ZG:RemoveContinent(id)
+    local db = EnsureDB()
+    local continent = db.continents[id]
+    if not continent or continent.creator ~= MyName() then return end
+    db.continents[id] = nil
+    for _, country in pairs(db.countries) do
+        if country.continentId == id and country.creator == MyName() then
+            country.continentId = nil
+        end
+    end
+    ZG:ScheduleBroadcast()
+end
+
+-- ── CRUD Univers (le MJ, 25 novembre 2026) ──────────────────────────────
+-- Le cran au-dessus du continent : la carte « Monde ». Un univers range des
+-- CONTINENTS et aussi des PAYS poses directement, sans continent (« pas
+-- forcement besoin de mettre dans un continent »). Comme le continent, il
+-- n'a pas de geographie a lui : sa carte est une planche ou l'auteur pose ce
+-- qu'il contient.
+--
+-- Ce qu'il contient et ou c'est pose vivent DANS L'UNIVERS (u.contenu[id] =
+-- true, u.places[id] = { x, y, e }), pas dans la fiche du pays : un univers
+-- rassemble les pays de plusieurs auteurs (Aelskar est au binome, le
+-- Val'Razkah au MJ), et seul l'auteur d'une fiche la modifie. L'auteur de
+-- l'univers range donc ce qu'il veut, sans toucher aux fiches des autres.
+-- Ancienne forme (le meme jour) : continent.universId / pays.universId et
+-- placeUnivers ; elle se lit encore, et s'efface quand on retire l'element.
+
+function ZG:CreateUnivers(name)
+    name = Clean(name)
+    if name == "" then name = "Nouvel univers" end
+    local db = EnsureDB()
+    local id = NewId("u_")
+    db.univers[id] = { id = id, name = name, creator = MyName(), contenu = {}, places = {} }
+    ZG:ScheduleBroadcast()
+    return db.univers[id]
+end
+
+function ZG:GetUnivers(id)
+    return id and EnsureDB().univers[id] or nil
+end
+
+function ZG:GetUniversList()
+    local list = {}
+    for _, u in pairs(EnsureDB().univers) do list[#list + 1] = u end
+    table.sort(list, function(a, b) return (a.name or ""):lower() < (b.name or ""):lower() end)
+    return list
+end
+
+function ZG:RenameUnivers(id, name)
+    local u = ZG:GetUnivers(id)
+    if not u or u.creator ~= MyName() then return end
+    u.name = name or ""
+    ZG:ScheduleBroadcast()
+end
+
+-- L'element (continent ou pays) de cet identifiant.
+local function ElementMonde(id)
+    return ZG:GetContinent(id) or ZG:GetCountry(id)
+end
+
+-- L'univers contient-il cet element ?
+function ZG:UniversContient(u, id)
+    if type(u) ~= "table" then u = ZG:GetUnivers(u) end
+    if not u or not id then return false end
+    if type(u.contenu) == "table" and u.contenu[id] then return true end
+    local e = ElementMonde(id)
+    return e ~= nil and e.universId == u.id
+end
+
+-- Ce que contient un univers : ses continents, puis ses pays.
+function ZG:ContenuUnivers(u)
+    if type(u) ~= "table" then u = ZG:GetUnivers(u) end
+    local continents, pays = {}, {}
+    if not u then return continents, pays end
+    for _, c in ipairs(ZG:GetContinentList()) do if ZG:UniversContient(u, c.id) then continents[#continents + 1] = c end end
+    for _, c in ipairs(ZG:GetCountryList()) do if ZG:UniversContient(u, c.id) then pays[#pays + 1] = c end end
+    return continents, pays
+end
+
+-- La place d'un element sur la planche de l'univers.
+function ZG:PlaceUnivers(u, id)
+    if type(u) ~= "table" then u = ZG:GetUnivers(u) end
+    if not u then return nil end
+    local p = type(u.places) == "table" and u.places[id]
+    if p then return p end
+    local e = ElementMonde(id)
+    return e and e.universId == u.id and e.placeUnivers or nil
+end
+
+function ZG:SetPlaceUnivers(universId, id, x, y)
+    local u = ZG:GetUnivers(universId)
+    if not u or u.creator ~= MyName() or not ZG:UniversContient(u, id) then return false end
+    local avant = ZG:PlaceUnivers(u, id) or {}
+    u.places = type(u.places) == "table" and u.places or {}
+    u.places[id] = { x = x, y = y, e = tonumber(avant.e) or 1 }
+    ZG:ScheduleBroadcast()
+    return true
+end
+
+-- Ranger un continent ou un pays (de n'importe quel auteur) dans l'univers.
+function ZG:AddToUnivers(universId, id)
+    local u = ZG:GetUnivers(universId)
+    if not u or u.creator ~= MyName() or not ElementMonde(id) then return end
+    u.contenu = type(u.contenu) == "table" and u.contenu or {}
+    u.contenu[id] = true
+    ZG:ScheduleBroadcast()
+end
+
+function ZG:RemoveFromUnivers(universId, id)
+    local u = ZG:GetUnivers(universId)
+    if not u or u.creator ~= MyName() then return end
+    if type(u.contenu) == "table" then u.contenu[id] = nil end
+    if type(u.places) == "table" then u.places[id] = nil end
+    -- L'ancienne forme, sur une fiche a soi.
+    local e = ElementMonde(id)
+    if e and e.universId == u.id and e.creator == MyName() then e.universId, e.placeUnivers = nil, nil end
+    ZG:ScheduleBroadcast()
+end
+
+-- Ce qu'il rangeait reste intact, simplement hors de cet univers.
+function ZG:RemoveUnivers(id)
+    local db = EnsureDB()
+    local u = db.univers[id]
+    if not u or u.creator ~= MyName() then return end
+    db.univers[id] = nil
+    for _, c in pairs(db.continents) do
+        if c.universId == id and c.creator == MyName() then c.universId, c.placeUnivers = nil, nil end
+    end
+    for _, c in pairs(db.countries) do
+        if c.universId == id and c.creator == MyName() then c.universId, c.placeUnivers = nil, nil end
+    end
+    ZG:ScheduleBroadcast()
+end
+
+-- Un element dans un seul de MES univers : le retirer des autres, puis
+-- l'ajouter a celui-ci (vide : nulle part).
+local function RangerDansUnivers(id, universId)
+    for _, u in ipairs(ZG:GetUniversList()) do
+        if u.id ~= universId and u.creator == MyName() and ZG:UniversContient(u, id) then ZG:RemoveFromUnivers(u.id, id) end
+    end
+    if universId and universId ~= "" then ZG:AddToUnivers(universId, id) end
+end
+function ZG:SetContinentUnivers(continentId, universId) RangerDansUnivers(continentId, universId) end
+function ZG:SetCountryUnivers(countryId, universId) RangerDansUnivers(countryId, universId) end
+
+-- Le premier univers qui contient cet element.
+function ZG:UniversDe(id)
+    for _, u in ipairs(ZG:GetUniversList()) do
+        if ZG:UniversContient(u, id) then return u.id end
+    end
+    return nil
+end
+
+-- L'univers ou un pays se trouve : le sien, sinon celui de son continent.
+function ZG:UniversDuPays(country)
+    if type(country) ~= "table" then country = ZG:GetCountry(country) end
+    if not country then return nil end
+    return ZG:UniversDe(country.id) or (country.continentId and ZG:UniversDe(country.continentId)) or nil
+end
+
+-- Ranger un pays sous un continent, ou l'en sortir (continentId vide).
+function ZG:SetCountryContinent(countryId, continentId)
+    local country = ZG:GetCountry(countryId)
+    if not country or country.creator ~= MyName() then return end
+    local continent = ZG:GetContinent(continentId)
+    country.continentId = (continent and continent.creator == MyName()) and continentId or nil
+    ZG:ScheduleBroadcast()
+end
+
+-- Les pays d'un continent. `continentId` nil : tous ; "" : ceux qui n'en ont
+-- aucun — la même convention que les lieux rangés sous un lieu.
+function ZG:GetCountryList(continentId)
+    local list = {}
+    for _, country in pairs(EnsureDB().countries) do
+        if continentId == nil
+            or (continentId == "" and not country.continentId)
+            or country.continentId == continentId then
+            list[#list + 1] = country
+        end
+    end
+    table.sort(list, function(a, b) return (a.name or ""):lower() < (b.name or ""):lower() end)
+    return list
+end
+
+function ZG:CreateCountry(name, continentId)
     name = Clean(name)
     if name == "" then name = "Nouveau pays" end
     local db = EnsureDB()
     local id = NewId("c_")
-    db.countries[id] = { id = id, name = name, creator = MyName() }
+    db.countries[id] = { id = id, name = name, creator = MyName(),
+                         continentId = (continentId and continentId ~= "") and continentId or nil }
     ZG:ScheduleBroadcast()
     return db.countries[id]
 end
@@ -270,10 +578,13 @@ function ZG:GetCountry(id)
     return id and EnsureDB().countries[id] or nil
 end
 
-function ZG:GetCountryList()
+-- Les régions d'un pays, triées comme ZG:GetZoneList.
+function ZG:GetCountryZones(countryId)
     local list = {}
-    for _, country in pairs(EnsureDB().countries) do list[#list + 1] = country end
-    table.sort(list, function(a, b) return (a.name or ""):lower() < (b.name or ""):lower() end)
+    if not countryId then return list end
+    for _, zone in ipairs(ZG:GetZoneList()) do
+        if zone.countryId == countryId then list[#list + 1] = zone end
+    end
     return list
 end
 
@@ -326,7 +637,20 @@ end
 function ZG:RenameZone(id, name)
     local zone = ZG:GetZone(id)
     if not zone or zone.creator ~= MyName() then return end
+    local ancien = zone.name
     zone.name = name or ""
+    -- Le contour de la région porte son nom : il suit, sans quoi la carte du
+    -- pays garderait l'ancien (voir CreateRegionArea).
+    for _, place in pairs(zone.places) do
+        if place.pourRegion then
+            place.name = zone.name
+            for _, sub in pairs(zone.subZones) do
+                if sub.enterPlace == place.id and (sub.name == ancien or (sub.name or "") == "") then
+                    sub.name = zone.name
+                end
+            end
+        end
+    end
     ZG:ScheduleBroadcast()
 end
 
@@ -336,6 +660,100 @@ function ZG:SetZoneCountry(zoneId, countryId)
     local country = ZG:GetCountry(countryId)
     zone.countryId = (country and country.creator == MyName()) and countryId or nil
     ZG:ScheduleBroadcast()
+end
+
+-- ── Couleurs des zones ────────────────────────────────────────────────────
+-- Une région porte SA couleur, et chacun de ses lieux en reçoit une variante :
+-- la région se lit d'un coup d'œil, ses lieux se distinguent entre eux sans en
+-- sortir. Un lieu peut imposer la sienne par-dessus.
+--
+-- Sans rien de réglé, on garde l'ancienne teinte tirée de l'identifiant : le
+-- contenu déjà dessiné ne change pas de couleur du jour au lendemain.
+ZG.Palette = {
+    { .45, .70, .40 }, { .75, .55, .30 }, { .40, .60, .80 }, { .70, .45, .65 },
+    { .80, .75, .40 }, { .40, .72, .68 }, { .78, .45, .40 }, { .55, .55, .80 },
+}
+
+local function Empreinte(id)
+    local h = 0
+    for i = 1, #(id or "") do h = (h * 31 + id:byte(i)) % 2147483647 end
+    return h
+end
+
+function ZG:TeinteDeDefaut(id)
+    return ZG.Palette[Empreinte(id) % #ZG.Palette + 1]
+end
+
+local function Borne(v) return math.max(0, math.min(1, tonumber(v) or 0)) end
+
+-- La variante d'un lieu : même teinte, luminosité et virage décalés d'un cran
+-- choisi par son identifiant. Deux lieux voisins ne se confondent pas, et la
+-- région reste reconnaissable.
+function ZG:Variante(base, id)
+    if not base then return nil end
+    local h = Empreinte(id)
+    local f = 0.80 + (h % 7) * 0.065
+    local d = (math.floor(h / 7) % 5 - 2) * 0.05
+    return { Borne(base[1] * f + d), Borne(base[2] * f), Borne(base[3] * f - d) }
+end
+
+function ZG:ZoneColor(zone)
+    if not zone then return { .6, .6, .6 } end
+    return zone.couleur or ZG:TeinteDeDefaut(zone.id)
+end
+
+-- `place` peut être nil (une zone qui ne mène à aucun lieu) : on rend alors la
+-- couleur de la région.
+function ZG:PlaceColor(place, zone)
+    if place and place.couleur then return place.couleur end
+    if place and zone and zone.couleur then
+        -- Le contour de la région EST la région : sa couleur, pas une variante.
+        if place.pourRegion then return zone.couleur end
+        return ZG:Variante(zone.couleur, place.id)
+    end
+    if place then return ZG:TeinteDeDefaut(place.id) end
+    return ZG:ZoneColor(zone)
+end
+
+function ZG:SetZoneColor(zoneId, r, g, b)
+    local zone = ZG:GetZone(zoneId)
+    if not zone or zone.creator ~= MyName() then return false end
+    zone.couleur = r and { Borne(r), Borne(g), Borne(b) } or nil
+    ZG:ScheduleBroadcast()
+    return true
+end
+
+function ZG:SetPlaceColor(placeId, r, g, b)
+    -- Pas MyPlace : il est déclaré plus bas dans le fichier, hors de portée ici.
+    local place, zone = ZG:FindPlace(placeId)
+    if not place or not zone or zone.creator ~= MyName() then return false end
+    place.couleur = r and { Borne(r), Borne(g), Borne(b) } or nil
+    ZG:ScheduleBroadcast()
+    return true
+end
+
+-- ── Dossier des tuiles de minimap ─────────────────────────────────────────
+-- Le jeu range la minimap de chaque carte en BLP, une par bloc ADT, sous
+-- world\minimaps\<dossier>\mapXX_YY.blp. L'éditeur les lit pour poser le
+-- terrain sous un tracé (voir map:PoserTuiles). Le nom du dossier n'est pas
+-- exposé aux addons : on le devine depuis le nom de la carte, et on le règle
+-- à la main quand la devinette tombe à côté.
+--
+-- Gardé en local, par carte du jeu : c'est le client qui a les fichiers, pas
+-- la séance, et le binôme a le même patch de son côté.
+function ZG:GetMinimapDir(mapID)
+    if not mapID then return nil end
+    local db = EnsureDB()
+    return db.minimapDirs and db.minimapDirs[mapID] or nil
+end
+
+function ZG:SetMinimapDir(mapID, nom)
+    if not mapID then return false end
+    local db = EnsureDB()
+    db.minimapDirs = db.minimapDirs or {}
+    nom = Clean(nom):gsub("[^%w_%-]", ""):lower()
+    db.minimapDirs[mapID] = nom ~= "" and nom or nil
+    return true
 end
 
 function ZG:GetZoneList()
@@ -389,11 +807,16 @@ local function MyPlace(id)
     if place and zone.creator == MyName() then return place, zone end
 end
 
-function ZG:GetPlaceList(zoneId)
+-- Le lieu qui EST la région (voir « Contour de la région ») n'est pas un
+-- lieu : il n'apparaît dans aucune liste, dans aucun menu, dans aucune fiche.
+-- `avecRegion` le fait revenir, pour le seul code qui le cherche exprès.
+function ZG:GetPlaceList(zoneId, avecRegion)
     local zone = ZG:GetZone(zoneId)
     local list = {}
     if not zone then return list end
-    for _, place in pairs(zone.places) do list[#list + 1] = place end
+    for _, place in pairs(zone.places) do
+        if avecRegion or not place.pourRegion then list[#list + 1] = place end
+    end
     table.sort(list, function(a, b)
         local x, y = (a.name or ""):lower(), (b.name or ""):lower()
         if x == y then return a.id < b.id end
@@ -408,19 +831,423 @@ function ZG:CreatePlace(zoneId, name)
     name = Clean(name)
     if name == "" then
         local n = 0
-        for _ in pairs(zone.places) do n = n + 1 end
+        for _, autre in pairs(zone.places) do
+            if not autre.pourRegion then n = n + 1 end
+        end
         name = "Lieu " .. (n + 1)
     end
     local id = NewId("pl_")
     zone.places[id] = NewPlace(id, zoneId, name)
+    -- Sa zone naît avec lui, sous son nom. Un lieu sans étendue n'existe pas
+    -- en pratique, et la créer à la main coûtait trois clics et un nom à
+    -- retaper. Elle démarre vide : on lui pose ses sommets en marchant.
+    ZG:CreateSubZone(zoneId, name, id, "polygon")
     ZG:ScheduleBroadcast()
     return zone.places[id]
 end
 
-function ZG:RenamePlace(id, name)
+-- ── Contour de la région ─────────────────────────────────────────────────
+-- Une région a sa propre étendue, dessinée comme celle d'un lieu, qui
+-- contient ses lieux. Hors de tout lieu mais dedans, c'est elle qui donne la
+-- bannière — « Forêt des astres », et non le vide.
+--
+-- Dans les données, c'est un lieu comme un autre, marqué `pourRegion` : tout
+-- ce qui sait franchir, baisser une bannière, imposer une aura ou souder une
+-- frontière la traite sans rien savoir d'elle. Seules les listes la cachent,
+-- parce qu'elle n'est pas un lieu : elle est la région. Un vrai « lieu de
+-- région » dans le moteur aurait voulu une seconde sorte de destination dans
+-- le franchissement, les auras, l'arcane et la découverte — quatre endroits à
+-- tenir d'accord pour rien.
+function ZG:EstRegionPlace(place) return place ~= nil and place.pourRegion == true end
+
+function ZG:GetRegionPlace(zoneId)
+    local zone = ZG:GetZone(zoneId)
+    if not zone then return nil end
+    for _, place in pairs(zone.places) do
+        if place.pourRegion then return place end
+    end
+end
+
+-- Rend sub, place — le contour de la région, s'il est tracé.
+function ZG:GetRegionArea(zoneId)
+    local place = ZG:GetRegionPlace(zoneId)
+    if not place then return nil end
+    local zone = ZG:GetZone(zoneId)
+    for _, sub in pairs(zone.subZones) do
+        if sub.enterPlace == place.id and sub.shape == "polygon" then return sub, place end
+    end
+    return nil, place
+end
+
+-- Crée le contour s'il manque, le rend s'il existe déjà. Rend sub, place.
+function ZG:CreateRegionArea(zoneId)
+    local zone = ZG:GetZone(zoneId)
+    if not zone or zone.creator ~= MyName() then return nil end
+    local sub, place = ZG:GetRegionArea(zoneId)
+    if sub then return sub, place end
+    if not place then
+        local id = NewId("pl_")
+        place = NewPlace(id, zoneId, zone.name or "")
+        place.pourRegion = true
+        zone.places[id] = place
+    end
+    -- Elle démarre vide : on lui pose ses sommets en marchant, comme un lieu.
+    sub = ZG:CreateSubZone(zoneId, zone.name or "", place.id, "polygon")
+    ZG:ScheduleBroadcast()
+    return sub, place
+end
+
+-- ── Portes ───────────────────────────────────────────────────────────────
+-- Une PORTE est un lieu comme un autre — nom, bannière, effets, découverte —
+-- à ceci près que sa géométrie est une porte droite et non une étendue
+-- dessinée, et qu'elle se range SOUS le lieu qu'elle dessert.
+--
+-- Elle vit dans la même table que les lieux (`zone.places`), marquée
+-- `porte = true` : tout ce qui sait traiter un lieu la traite sans rien
+-- savoir d'elle. Seules les listes font le tri.
+
+function ZG:EstPorte(place) return place ~= nil and place.porte == true end
+
+-- Les lieux d'une région, sans les portes. `racineSeulement` : ceux qui ne
+-- sont rangés sous aucun autre lieu.
+function ZG:GetLieuList(zoneId, racineSeulement)
+    local zone = ZG:GetZone(zoneId)
+    local list = {}
+    for _, place in ipairs(ZG:GetPlaceList(zoneId)) do
+        if not place.porte then
+            -- Un parent disparu ne doit pas rendre son lieu invisible : il
+            -- remonte à la racine.
+            local orphelin = place.parent and not (zone and zone.places[place.parent])
+            if not racineSeulement or not place.parent or orphelin then
+                list[#list + 1] = place
+            end
+        end
+    end
+    return list
+end
+
+-- Les portes d'une région. `parentId` : celles d'un lieu précis ; la chaîne
+-- vide, celles qui ne sont rangées sous aucun lieu.
+function ZG:GetPorteList(zoneId, parentId)
+    local list = {}
+    for _, place in ipairs(ZG:GetPlaceList(zoneId)) do
+        if place.porte then
+            if parentId == nil
+                or (parentId == "" and not place.parent)
+                or place.parent == parentId then
+                list[#list + 1] = place
+            end
+        end
+    end
+    return list
+end
+
+-- parentPlaceId (facultatif) : le lieu sous lequel la ranger.
+function ZG:CreateDoorPlace(zoneId, parentPlaceId, name)
+    local zone = ZG:GetZone(zoneId)
+    if not zone or zone.creator ~= MyName() then return nil end
+    name = Clean(name)
+    if name == "" then name = "Porte " .. (#ZG:GetPorteList(zoneId) + 1) end
+
+    local id = NewId("pl_")
+    local place = NewPlace(id, zoneId, name)
+    place.porte = true
+    place.parent = (parentPlaceId and parentPlaceId ~= "") and parentPlaceId or nil
+    zone.places[id] = place
+    -- Sa géométrie naît avec elle, à la position et au regard du joueur.
+    ZG:CreateSubZone(zoneId, name, id, "line")
+    ZG:ScheduleBroadcast()
+    return place
+end
+
+-- ── Bâtiments (intérieurs) ───────────────────────────────────────────────
+-- Un BÂTIMENT est un lieu dont l'étendue se referme en hauteur : une tranche
+-- d'altitude (voir DansLaTranche), là où une zone à ciel ouvert monte et
+-- descend sans fin. C'est ce qui permet une cave sous une place, un étage
+-- au-dessus d'une salle.
+--
+-- Il est à ses PIÈCES ce qu'une région est à ses lieux : un nom, une
+-- bannière, des auras, et des pièces rangées dessous qui ont les leurs. Sur
+-- la carte de la région il ne s'étale pas — il s'y marque d'un point, et sa
+-- propre carte s'ouvre quand on clique dessus ou quand on y entre.
+function ZG:EstBatiment(place) return place ~= nil and place.batiment == true end
+
+-- Le bâtiment auquel ce lieu appartient — lui-même s'il en est un, sinon le
+-- premier qu'on trouve en remontant ses parents. nil s'il est à l'air libre.
+function ZG:BatimentDe(place)
+    if not place then return nil end
+    local zone = ZG:GetZone(place.zoneId)
+    local vu, courant = {}, place
+    while courant do
+        if courant.batiment then return courant end
+        local suivant = courant.parent and zone and zone.places[courant.parent]
+        if not suivant or vu[suivant.id] then return nil end
+        vu[suivant.id] = true
+        courant = suivant
+    end
+    return nil
+end
+
+-- Les bâtiments d'une région. `parentId` comme pour les portes.
+function ZG:GetBatimentList(zoneId, parentId)
+    local list = {}
+    for _, place in ipairs(ZG:GetPlaceList(zoneId)) do
+        if place.batiment then
+            if parentId == nil
+                or (parentId == "" and not place.parent)
+                or place.parent == parentId then
+                list[#list + 1] = place
+            end
+        end
+    end
+    return list
+end
+
+-- Les pièces d'un bâtiment : ses enfants directs qui ne sont pas des portes.
+function ZG:GetPieceList(batimentId)
+    local batiment, zone = ZG:FindPlace(batimentId)
+    local list = {}
+    if not batiment or not zone then return list end
+    for _, place in ipairs(ZG:GetPlaceList(zone.id)) do
+        if place.parent == batimentId and not place.porte then list[#list + 1] = place end
+    end
+    return list
+end
+
+-- Vrai pour une zone qui est DANS un bâtiment : une pièce, pas l'empreinte du
+-- bâtiment lui-même. C'est ce qui décide de ce qu'on montre sur la carte de
+-- la région — l'empreinte s'y marque d'un point, les pièces n'y sont pas.
+function ZG:EstInterieur(sub)
+    local place = sub and sub.enterPlace and ZG:FindPlace(sub.enterPlace)
+    if not place then return false end
+    local batiment = ZG:BatimentDe(place)
+    return batiment ~= nil and batiment.id ~= place.id
+end
+
+-- L'empreinte au sol d'un bâtiment : sa zone à lui. Rend sub.
+function ZG:GetBatimentArea(batimentId)
+    local entry = ZG:GetPlaceAreas(batimentId)[1]
+    return entry and entry.sub or nil
+end
+
+-- Vrai pour l'EMPREINTE d'un bâtiment : la zone du bâtiment lui-même, celle
+-- qui tient ses pièces. Elle n'a rien à faire sur la carte de la région : son
+-- intérieur est souvent construit ailleurs sur la carte du monde — sous elle,
+-- le plus souvent, pour les images par seconde — et l'y dessiner poserait le
+-- temple à des lieues de son village. C'est l'EMPLACEMENT qui dit où le
+-- bâtiment se tient pour qui le regarde du dehors.
+function ZG:EstEmpreinteBatiment(sub)
+    local place = sub and sub.enterPlace and ZG:FindPlace(sub.enterPlace)
+    return place ~= nil and place.batiment == true
+end
+
+-- ── L'emplacement d'un bâtiment ─────────────────────────────────────────
+-- Où le bâtiment se tient DANS sa région : le carré qu'on pose sur la carte,
+-- sans rapport avec l'endroit du monde où son intérieur est bâti. Un lieu
+-- ordinaire n'en a pas — il EST son étendue.
+--
+-- Rend mapID, x, y, ou rien. Faute d'emplacement posé, l'empreinte fait foi
+-- (son centre, sinon son point de pose) : les bâtiments d'avant ce jour
+-- gardent ainsi la place qu'ils avaient.
+function ZG:GetEmplacement(place)
+    if type(place) == "string" then place = ZG:FindPlace(place) end
+    if not place then return nil end
+    local e = place.emplacement
+    if e and e.x and e.y then return e.mapID, e.x, e.y end
+    local sub = ZG:GetBatimentArea(place.id)
+    if not sub then return nil end
+    local n, sx, sy = 0, 0, 0
+    for _, p in ipairs(sub.points or {}) do n, sx, sy = n + 1, sx + p.x, sy + p.y end
+    if n > 0 then return sub.mapID, sx / n, sy / n end
+    if sub.x then return sub.mapID, sub.x, sub.y end
+    return nil
+end
+
+-- Pose l'emplacement à la main (le glissement du carré sur la carte).
+-- `silencieux` : pendant le glissement, on ne diffuse pas à chaque pixel.
+function ZG:SetEmplacement(placeId, mapID, x, y, silencieux)
+    local place = MyPlace(placeId)
+    if not place or not tonumber(x) or not tonumber(y) then return false end
+    place.emplacement = { mapID = tonumber(mapID), x = tonumber(x), y = tonumber(y) }
+    if not silencieux then ZG:ScheduleBroadcast() end
+    return true
+end
+
+-- Pose l'emplacement là où je me tiens : le geste courant, puisqu'on marche
+-- jusqu'à la porte du temple avant de la marquer.
+function ZG:PoserEmplacementIci(placeId)
+    local px, py, _, instanceID = ZG:GetPlayerPose()
+    if not px then
+        Host.Info("Crossings : position introuvable.")
+        return false
+    end
+    return ZG:SetEmplacement(placeId, instanceID, px, py)
+end
+
+-- L'oublier : l'empreinte redevient le repère, comme avant qu'on en pose un.
+function ZG:ClearEmplacement(placeId)
+    local place = MyPlace(placeId)
+    if not place then return false end
+    place.emplacement = nil
+    ZG:ScheduleBroadcast()
+    return true
+end
+
+-- parentPlaceId (facultatif) : le lieu — ou le bâtiment — sous lequel le
+-- ranger. `bas`/`haut` : la tranche de départ, en yards.
+function ZG:CreateBuildingPlace(zoneId, parentPlaceId, name, bas, haut)
+    local zone = ZG:GetZone(zoneId)
+    if not zone or zone.creator ~= MyName() then return nil end
+    name = Clean(name)
+    if name == "" then name = "Bâtiment " .. (#ZG:GetBatimentList(zoneId) + 1) end
+
+    local id = NewId("pl_")
+    local place = NewPlace(id, zoneId, name)
+    place.batiment = true
+    place.parent = (parentPlaceId and parentPlaceId ~= "") and parentPlaceId or nil
+    zone.places[id] = place
+    -- Son emplacement naît là où l'on se tient : on pose le bâtiment en se
+    -- plaçant devant, et son intérieur se construira où l'on voudra.
+    local px, py, _, instanceID = ZG:GetPlayerPose()
+    if px then place.emplacement = { mapID = instanceID, x = px, y = py } end
+    -- Son empreinte naît avec lui, vide : on en pose les sommets en marchant,
+    -- puis on dit de combien elle monte et descend.
+    local sub = ZG:CreateSubZone(zoneId, name, id, "polygon")
+    if sub then ZG:SetSubZoneHeights(sub.id, bas or 6, haut or 12) end
+    ZG:ScheduleBroadcast()
+    return place
+end
+
+-- ── Les étages ──────────────────────────────────────────────────────────
+-- Une pièce porte son NIVEAU : le rez-de-chaussée vaut 0, les caves comptent
+-- en négatif. Il ne sert qu'à l'affichage — on ne montre d'un bâtiment que
+-- l'étage où l'on se tient, sans quoi ses cloisons se superposeraient toutes
+-- sur le même plan et ne se liraient plus. C'est la TRANCHE d'altitude, elle,
+-- qui décide où l'on est vraiment (voir DansLaTranche) : un étage mal numéroté
+-- se lit de travers, il n'enferme personne.
+local NIVEAU_MAX = 8000
+
+function ZG:GetNiveau(place)
+    if type(place) == "string" then place = ZG:FindPlace(place) end
+    return place and tonumber(place.niveau) or 0
+end
+
+function ZG:SetNiveau(placeId, niveau)
+    local place = MyPlace(placeId)
+    if not place then return false end
+    niveau = math.floor(tonumber(niveau) or 0)
+    niveau = math.max(-NIVEAU_MAX, math.min(NIVEAU_MAX, niveau))
+    -- Zéro ne s'écrit pas : c'est le rez-de-chaussée, et une pièce reçue d'un
+    -- auteur plus ancien y est déjà.
+    place.niveau = niveau ~= 0 and niveau or nil
+    ZG:ScheduleBroadcast()
+    return true
+end
+
+-- Les étages d'un bâtiment : ceux de ses pièces, du plus bas au plus haut.
+-- Toujours au moins le rez-de-chaussée — un bâtiment vide a un sol.
+function ZG:GetNiveauxBatiment(batimentId)
+    local vus, list = {}, {}
+    for _, piece in ipairs(ZG:GetPieceList(batimentId)) do
+        local n = ZG:GetNiveau(piece)
+        if not vus[n] then vus[n] = true; list[#list + 1] = n end
+    end
+    if #list == 0 then list[1] = 0 end
+    table.sort(list)
+    return list
+end
+
+-- L'étage où se tient le joueur, s'il est dans une pièce. nil autrement :
+-- l'appelant choisit alors ce qu'il montre.
+function ZG:NiveauDuJoueur()
+    for placeId in pairs(ZG.here or {}) do
+        local place = ZG:FindPlace(placeId)
+        if place and place.parent and ZG:BatimentDe(place) then return ZG:GetNiveau(place) end
+    end
+    return nil
+end
+
+-- Une PIÈCE : un lieu rangé dans un bâtiment, qui hérite de sa tranche —
+-- même sol, même plafond — tant qu'on ne la règle pas autrement. Un étage se
+-- fait en reprenant la hauteur de la pièce là où l'on se tient, puis en
+-- disant son NIVEAU, qui range le plan parmi les autres.
+function ZG:CreateRoomPlace(batimentId, name, niveau)
+    local batiment, zone = ZG:FindPlace(batimentId)
+    if not batiment or not zone or zone.creator ~= MyName() then return nil end
+    name = Clean(name)
+    if name == "" then name = "Pièce " .. (#ZG:GetPieceList(batimentId) + 1) end
+
+    local place = ZG:CreatePlace(zone.id, name)
+    if not place then return nil end
+    place.parent = batimentId
+    local n = math.floor(tonumber(niveau) or 0)
+    place.niveau = (n ~= 0) and math.max(-NIVEAU_MAX, math.min(NIVEAU_MAX, n)) or nil
+    local empreinte = ZG:GetBatimentArea(batimentId)
+    local sienne = ZG:GetPlaceAreas(place.id)[1]
+    if sienne and empreinte then
+        sienne.sub.z = empreinte.z
+        sienne.sub.bas, sienne.sub.haut = empreinte.bas, empreinte.haut
+    end
+    ZG:ScheduleBroadcast()
+    return place
+end
+
+-- Ranger un lieu — ou une porte — sous un autre lieu, ou l'en sortir
+-- (parentPlaceId vide). Un lieu peut en contenir d'autres : un village dans
+-- une forêt, une crypte sous un mausolée. Ce n'est QUE du rangement, la
+-- géométrie ne s'en mêle pas.
+--
+-- Le refus d'une boucle n'est pas un détail : un lieu rangé sous son propre
+-- descendant disparaîtrait de l'arbre, et son parcours ne finirait jamais.
+function ZG:SetPlaceParent(id, parentPlaceId)
+    local place, zone = MyPlace(id)
+    if not place then return false end
+    parentPlaceId = (parentPlaceId and parentPlaceId ~= "") and parentPlaceId or nil
+    if parentPlaceId then
+        if parentPlaceId == id then return false end
+        local parent = zone.places[parentPlaceId]
+        if not parent or parent.porte then return false end
+        -- Remonter la chaîne : si on y retrouve `id`, c'est une boucle.
+        local vu, courant = {}, parent
+        while courant and courant.parent do
+            if courant.parent == id or vu[courant.parent] then return false end
+            vu[courant.parent] = true
+            courant = zone.places[courant.parent]
+        end
+    end
+    place.parent = parentPlaceId
+    ZG:ScheduleBroadcast()
+    return true
+end
+
+-- Gardé sous son ancien nom : une porte se range comme un lieu.
+function ZG:SetPorteParent(id, parentPlaceId)
     local place = MyPlace(id)
+    if not place or not place.porte then return false end
+    return ZG:SetPlaceParent(id, parentPlaceId)
+end
+
+-- Les lieux rangés directement sous celui-ci (sans les portes).
+function ZG:GetChildPlaces(zoneId, parentId)
+    local list = {}
+    for _, place in ipairs(ZG:GetPlaceList(zoneId)) do
+        if not place.porte and place.parent == parentId then list[#list + 1] = place end
+    end
+    return list
+end
+
+-- Renommer un lieu renomme la zone qui porte ENCORE son ancien nom : celle
+-- qui est née avec lui suit, celle qu'on a nommée soi-même ne bouge pas.
+function ZG:RenamePlace(id, name)
+    local place, zone = MyPlace(id)
     if not place then return end
+    local ancien = place.name
     place.name = name or ""
+    if zone and ancien and ancien ~= "" and ancien ~= place.name then
+        for _, sub in pairs(zone.subZones) do
+            if sub.enterPlace == id and sub.name == ancien then sub.name = place.name end
+        end
+    end
     ZG:ScheduleBroadcast()
 end
 
@@ -436,11 +1263,52 @@ function ZG:ForgetPlaceLinks(placeId)
     end
 end
 
+-- Ce qu'un lieu emporterait en disparaissant : ses zones à lui, celles qui ne
+-- mènent QUE chez lui. Rend le nombre de zones et de sommets, pour que la
+-- confirmation dise ce qu'elle efface.
+function ZG:PlaceEmporterait(id)
+    local place, zone = MyPlace(id)
+    if not place then return 0, 0 end
+    local zones, sommets = 0, 0
+    for _, sub in pairs(zone.subZones) do
+        if sub.enterPlace == id and not sub.leavePlace then
+            zones = zones + 1
+            sommets = sommets + #(sub.points or {})
+        end
+    end
+    return zones, sommets
+end
+
 function ZG:RemovePlace(id)
     local place, zone = MyPlace(id)
     if not place then return end
     zone.places[id] = nil
+    -- Les zones du lieu s'en vont AVEC lui. Elles restaient là, sans lieu où
+    -- aller : un fantôme qui se dessinait encore sur la carte, portait encore
+    -- ses auras, et qu'on ne pouvait plus régler nulle part. Ce qu'un lieu a
+    -- fait naître disparaît avec lui, et la confirmation l'annonce (voir
+    -- ZG:PlaceEmporterait).
+    --
+    -- Sauf celles qui servent AUSSI à quelqu'un d'autre : une porte dont on
+    -- sort chez ce lieu garde son tracé, elle appartient à son autre bout.
+    for sid, sub in pairs(zone.subZones) do
+        if sub.enterPlace == id then
+            if sub.leavePlace then
+                sub.enterPlace = nil
+            else
+                zone.subZones[sid] = nil
+                ZG.state[sid] = nil
+            end
+        end
+    end
     ZG:ForgetPlaceLinks(id)
+    ZG:PruneWelds()
+    -- Les portes rangées sous ce lieu ne disparaissent pas avec lui : elles
+    -- remontent d'un cran. Une porte perdue en supprimant son lieu serait une
+    -- perte silencieuse, et son tracé est du travail.
+    for _, autre in pairs(zone.places) do
+        if autre.parent == id then autre.parent = nil end
+    end
     ZG:ScheduleBroadcast()
 end
 
@@ -557,22 +1425,59 @@ function ZG:GetPassageList(zoneId)
     return list
 end
 
+-- Les deux formes portent deux noms, parce qu'elles ne servent pas à la même
+-- chose : une ZONE est une étendue dessinée (shape="polygon", on est dedans ou
+-- dehors), un PASSAGE est une porte droite (shape="line", on la traverse dans
+-- un sens ou dans l'autre). Elles vivent dans la même table.
+function ZG:IsArea(sub) return sub ~= nil and sub.shape == "polygon" end
+
+function ZG:GetAreaList(zoneId)
+    local list = {}
+    for _, sub in ipairs(ZG:GetPassageList(zoneId)) do
+        if sub.shape == "polygon" then list[#list + 1] = sub end
+    end
+    return list
+end
+
+function ZG:GetDoorList(zoneId)
+    local list = {}
+    for _, sub in ipairs(ZG:GetPassageList(zoneId)) do
+        if sub.shape ~= "polygon" then list[#list + 1] = sub end
+    end
+    return list
+end
+
+-- Les zones qui mènent à ce lieu, toutes régions confondues.
+function ZG:GetPlaceAreas(placeId)
+    local list = {}
+    for _, entry in ipairs(ZG:GetPlacePassages(placeId)) do
+        if entry.sub.shape == "polygon" then list[#list + 1] = entry end
+    end
+    return list
+end
+
 -- enterPlace (facultatif) : lieu proposé d'office en entrant.
-function ZG:CreateSubZone(zoneId, name, enterPlace)
+-- shape (facultatif) : "polygon" pour une zone dessinée, sinon une porte.
+function ZG:CreateSubZone(zoneId, name, enterPlace, shape)
     local zone = ZG:GetZone(zoneId)
     if not zone or zone.creator ~= MyName() then return nil end
 
-    local px, py, facing, instanceID = ZG:GetPlayerPose()
+    local px, py, facing, instanceID, pz = ZG:GetPlayerPose()
     if not px then
-        OmegaHub.Print("Crossings : position introuvable.")
+        Host.Info("Crossings : position introuvable.")
         return nil
     end
 
+    local polygone = shape == "polygon"
     name = Clean(name)
     if name == "" then
+        -- Numéroté parmi ceux de sa forme : « Zone 3 » compte les zones, pas
+        -- les portes.
         local n = 0
-        for _ in pairs(zone.subZones) do n = n + 1 end
-        name = "Passage " .. (n + 1)
+        for _, sub in pairs(zone.subZones) do
+            if (sub.shape == "polygon") == polygone then n = n + 1 end
+        end
+        name = (polygone and "Zone " or "Passage ") .. (n + 1)
     end
 
     local id = NewId("sz_")
@@ -581,8 +1486,11 @@ function ZG:CreateSubZone(zoneId, name, enterPlace)
         passage = true,
         enabled = true,
         mapID = instanceID, x = px, y = py, facing = facing,
+        z = pz,                  -- altitude au moment de la pose — repère des tranches
+        bas = nil, haut = nil,   -- tranche d'un INTÉRIEUR, en yards sous/sur z ;
+                                 -- nil des deux côtés = hauteur infinie (voir DansLaTranche)
         width = DEFAULT_WIDTH,   -- largeur de porte (line), en yards
-        shape = "line",
+        shape = polygone and "polygon" or "line",
         points = {},             -- [i] = {x=,y=} — uniquement pour shape="polygon", voir AddRegionPoint
         regionReady = false,     -- polygone "fermé" (voir FinishRegion) — inerte tant que faux
         enterPlace = enterPlace, -- lieu atteint en entrant (côté vert / intérieur)
@@ -600,7 +1508,7 @@ function ZG:CloneSubZone(id)
 
     local px, py, facing, instanceID = ZG:GetPlayerPose()
     if not px then
-        OmegaHub.Print("Crossings : position introuvable.")
+        Host.Info("Crossings : position introuvable.")
         return nil
     end
 
@@ -626,8 +1534,18 @@ end
 function ZG:RemoveSubZone(id)
     local sub, zone = MyPassage(id)
     if not sub then return end
+    local pourRegion = sub.enterPlace and zone.places[sub.enterPlace]
+    pourRegion = pourRegion and pourRegion.pourRegion and sub.enterPlace or nil
     zone.subZones[id] = nil
     ZG.state[id] = nil
+    -- Effacer le contour de la région efface aussi le lieu caché qui le
+    -- portait : sans tracé il ne sert plus à rien, et le garder empêcherait
+    -- d'en redessiner un propre.
+    if pourRegion then
+        zone.places[pourRegion] = nil
+        ZG:ForgetPlaceLinks(pourRegion)
+    end
+    ZG:PruneWelds()
     ZG:ScheduleBroadcast()
 end
 
@@ -636,6 +1554,46 @@ function ZG:RenameSubZone(id, name)
     if not sub then return end
     sub.name = name or ""
     ZG:ScheduleBroadcast()
+end
+
+-- La tranche d'altitude d'un intérieur, en yards sous et sur le `z` relevé en
+-- posant la zone. Les deux à nil : hauteur infinie, comme une zone à ciel
+-- ouvert. On ne dessine pas un volume sommet par sommet — on dessine son sol,
+-- puis on dit jusqu'où il monte et descend.
+function ZG:SetSubZoneHeights(id, bas, haut)
+    local sub = MyPassage(id)
+    if not sub then return false end
+    bas, haut = tonumber(bas), tonumber(haut)
+    sub.bas = (bas and bas > 0) and bas or nil
+    sub.haut = (haut and haut > 0) and haut or nil
+    -- Une tranche sans repère ne veut rien dire : on prend celui d'ici. Et
+    -- si l'altitude est introuvable, on le DIT : une tranche posée sur rien
+    -- se laisse régler sans jamais rien refermer, ce qui ressemble à s'y
+    -- méprendre à un réglage qui ne marche pas.
+    if (sub.bas or sub.haut) and not sub.z then
+        local _, _, _, _, pz = ZG:GetPlayerPose()
+        sub.z = pz
+        if not pz then
+            Host.Info("Crossings : altitude introuvable ici — la tranche est enregistrée, mais elle ne se refermera qu'une fois le sol relevé.")
+        end
+    end
+    ZG:ScheduleBroadcast()
+    return true
+end
+
+-- Recale le repère d'altitude sur l'endroit où je me tiens, sans toucher au
+-- tracé : on monte d'un étage, on reprend le sol.
+function ZG:RecaptureSubZoneHeight(id)
+    local sub = MyPassage(id)
+    if not sub then return false end
+    local _, _, _, _, pz = ZG:GetPlayerPose()
+    if not pz then
+        Host.Info("Crossings : altitude introuvable ici — le sol ne peut pas être relevé.")
+        return false
+    end
+    sub.z = pz
+    ZG:ScheduleBroadcast()
+    return true
 end
 
 -- which = "enter" | "leave" ; placeId nil = aucun lieu. Seuls mes lieux
@@ -656,7 +1614,7 @@ function ZG:RecaptureSubZone(id)
 
     local px, py, facing, instanceID = ZG:GetPlayerPose()
     if not px then
-        OmegaHub.Print("Crossings : position introuvable.")
+        Host.Info("Crossings : position introuvable.")
         return false
     end
 
@@ -708,7 +1666,7 @@ function ZG:AddRegionPoint(subZoneId)
 
     local px, py, _, instanceID = ZG:GetPlayerPose()
     if not px then
-        OmegaHub.Print("Crossings : position introuvable.")
+        Host.Info("Crossings : position introuvable.")
         return false
     end
 
@@ -716,10 +1674,10 @@ function ZG:AddRegionPoint(subZoneId)
     if #sub.points == 0 then
         sub.mapID = instanceID
     elseif sub.mapID ~= instanceID then
-        OmegaHub.Print("Crossings : restez dans la même zone/instance pour ce périmètre.")
+        Host.Info("Crossings : restez dans la même zone/instance pour ce périmètre.")
         return false
     elseif #sub.points >= MAX_REGION_POINTS then
-        OmegaHub.Print("Crossings : maximum " .. MAX_REGION_POINTS .. " points par périmètre.")
+        Host.Info("Crossings : maximum " .. MAX_REGION_POINTS .. " points par périmètre.")
         return false
     end
 
@@ -749,6 +1707,7 @@ function ZG:RemoveLastRegionPoint(subZoneId)
     RecomputeRegionCenter(sub)
     sub.regionReady = false
     ZG.state[subZoneId] = nil
+    ZG:PruneWelds()
     ZG:ScheduleBroadcast()
     return true
 end
@@ -759,8 +1718,10 @@ end
 -- deux points d'un périmètre voisin aux coordonnées exactes : les deux
 -- contours se touchent sans trou ni chevauchement.
 
+-- Le tilde est réservé : il sépare le nom d'un sommet de sa soudure dans la
+-- forme pliée des points (voir PackPoints).
 local function CleanPointName(name)
-    return (Clean(name):gsub("[;,:|\n\r]", " "))
+    return (Clean(name):gsub("[;,:|~\n\r]", " "))
 end
 
 function ZG:SetRegionPointName(subZoneId, index, name)
@@ -836,20 +1797,29 @@ function ZG:AddBorderPath(subZoneId, sourceId, from, to, forward)
     sub.points = sub.points or {}
     if #sub.points == 0 then sub.mapID = source.mapID end
     if sub.mapID ~= source.mapID then
-        OmegaHub.Print("Crossings : cette frontière est dans une autre zone/instance.")
+        Host.Info("Crossings : cette frontière est dans une autre zone/instance.")
         return false
     end
     if #sub.points + #path > MAX_REGION_POINTS then
-        OmegaHub.Print("Crossings : maximum " .. MAX_REGION_POINTS .. " points par périmètre.")
+        Host.Info("Crossings : maximum " .. MAX_REGION_POINTS .. " points par périmètre.")
         return false
     end
+    -- Les points repris sont désormais SOUDÉS à ceux dont ils viennent : ils
+    -- étaient jusqu'ici deux fois aux mêmes coordonnées, et déplacer l'un
+    -- laissait l'autre derrière — un trou entre les deux zones, qu'aucun des
+    -- deux contours n'annonçait.
+    local nouveaux = {}
     for _, index in ipairs(path) do
         local p = source.points[index]
         table.insert(sub.points, { x = p.x, y = p.y, name = p.name })
+        nouveaux[#nouveaux + 1] = { ici = #sub.points, la = index }
     end
     RecomputeRegionCenter(sub)
     sub.regionReady = false
     ZG.state[subZoneId] = nil
+    for _, couple in ipairs(nouveaux) do
+        ZG:WeldPoints(sourceId, couple.la, subZoneId, couple.ici)
+    end
     ZG:ScheduleBroadcast()
     return true
 end
@@ -861,7 +1831,311 @@ function ZG:ClearRegionPoints(subZoneId)
     PruneBorders(sub)
     sub.regionReady = false
     ZG.state[subZoneId] = nil
+    ZG:PruneWelds()
     ZG:ScheduleBroadcast()
+end
+
+-- ── Soudures : deux sommets qui se confondent ────────────────────────────
+-- Deux sommets qui portent la MÊME soudure (point.weld) ne font qu'un :
+-- déplacer l'un déplace l'autre, pour toujours. C'est ce que dit « ils se
+-- confondent », et c'est ce qui manquait à la reprise de tronçon
+-- (AddBorderPath) : celle-ci ne sait qu'ajouter des points à la SUITE du
+-- tracé en cours, donc une troisième zone ne pouvait pas se coller à deux
+-- voisines à la fois. Une soudure, elle, se pose entre deux contours déjà
+-- dessinés, dans n'importe quel ordre et autant de fois qu'on veut.
+--
+-- Seuls MES sommets sont soudés : une soudure ne traverse pas les auteurs.
+-- Deux auteurs peuvent donc engendrer le même identifiant sans se gêner,
+-- puisque personne ne regarde jamais les deux ensembles à la fois.
+
+-- Un identifiant de soudure NEUF : jamais un de ceux que portent deja des
+-- sommets, de qui que ce soit. Le compteur seul ne suffisait pas : l'overlay
+-- recharge la base des lieux a chaque geste sans lui (pont_lieux.lua,
+-- Charger), il repartait de zero, et « w1 » deja porte confondait les deux
+-- sommets choisis avec des sommets etrangers (constate le 19 novembre 2026,
+-- banc : lcm_test_crossings_soudure).
+local function NewWeldId()
+    local db = EnsureDB()
+    local pris = {}
+    for _, zone in pairs(db.zones or {}) do
+        for _, sub in pairs(zone.subZones or {}) do
+            for _, point in ipairs(sub.points or {}) do
+                if point.weld then pris[point.weld] = true end
+            end
+        end
+    end
+    local n = tonumber(db.weldSeq) or 0
+    repeat n = n + 1 until not pris["w" .. n]
+    db.weldSeq = n
+    return "w" .. n
+end
+
+-- Mes sommets soudés, rangés par soudure : { [weld] = { {sub=,zone=,index=} } }.
+local function WeldGroups()
+    local groups = {}
+    for _, zone in pairs(EnsureDB().zones) do
+        if zone.creator == MyName() then
+            for _, sub in pairs(zone.subZones) do
+                for index, point in ipairs(sub.points or {}) do
+                    if point.weld then
+                        local group = groups[point.weld]
+                        if not group then group = {}; groups[point.weld] = group end
+                        group[#group + 1] = { sub = sub, zone = zone, index = index }
+                    end
+                end
+            end
+        end
+    end
+    return groups
+end
+function ZG:WeldGroups() return WeldGroups() end
+
+-- Les autres sommets qui ne font qu'un avec celui-ci.
+function ZG:WeldMates(subZoneId, index)
+    local sub = ZG:FindSubZone(subZoneId)
+    local point = sub and sub.points and sub.points[index]
+    local out = {}
+    if not point or not point.weld then return out end
+    for _, entry in ipairs(WeldGroups()[point.weld] or {}) do
+        if not (entry.sub.id == subZoneId and entry.index == index) then out[#out + 1] = entry end
+    end
+    return out
+end
+
+-- Un sommet retiré laisse parfois une soudure à un seul membre : elle ne
+-- confond plus rien, on l'efface.
+function ZG:PruneWelds()
+    local changed = false
+    for _, group in pairs(WeldGroups()) do
+        if #group < 2 then
+            for _, entry in ipairs(group) do
+                entry.sub.points[entry.index].weld = nil
+                changed = true
+            end
+        end
+    end
+    return changed
+end
+
+-- Déplace un sommet, et avec lui tous ceux qui s'y confondent.
+--
+-- Le périmètre NE se rouvre PAS : le nombre de points ne change pas, la
+-- fermeture reste la fermeture. Rouvrir comme le fait AddRegionPoint rendrait
+-- la carte inutilisable — il faudrait revalider après chaque glissement.
+--
+-- `silencieux` : ne rien diffuser. C'est ce qu'appelle la carte des zones à
+-- chaque image d'un glissement ; elle rappelle la fonction sans l'option
+-- quand on lâche le sommet, et c'est ce dernier appel qui part sur le réseau.
+function ZG:MoveRegionPoint(subZoneId, index, x, y, silencieux)
+    local sub = MyPassage(subZoneId)
+    local point = sub and sub.shape == "polygon" and sub.points and sub.points[index]
+    if not point then return false end
+    x, y = tonumber(x), tonumber(y)
+    if not x or not y then return false end
+    local touched = { [sub] = true }
+    point.x, point.y = x, y
+    for _, mate in ipairs(ZG:WeldMates(subZoneId, index)) do
+        local twin = mate.sub.points[mate.index]
+        twin.x, twin.y = x, y
+        touched[mate.sub] = true
+    end
+    for other in pairs(touched) do
+        RecomputeRegionCenter(other)
+        ZG.state[other.id] = nil
+    end
+    if not silencieux then ZG:ScheduleBroadcast() end
+    return true
+end
+
+-- Insère un sommet SUR le segment qui va du sommet `index` au suivant (la
+-- fermeture comprise, quand on clique entre le dernier et le premier). Le
+-- nouveau prend le rang `index + 1` et tout ce qui suit glisse d'un cran.
+--
+-- La zone ne se rouvre pas : on ajoute un sommet sur une arête existante, le
+-- contour reste fermé et garde sa forme.
+function ZG:InsertRegionPoint(subZoneId, index, x, y)
+    local sub = MyPassage(subZoneId)
+    if not sub or sub.shape ~= "polygon" or not sub.points then return false end
+    local n = #sub.points
+    index = math.floor(tonumber(index) or 0)
+    x, y = tonumber(x), tonumber(y)
+    if n < 2 or index < 1 or index > n or not x or not y then return false end
+    if n >= MAX_REGION_POINTS then
+        Host.Info("Crossings : maximum " .. MAX_REGION_POINTS .. " sommets par zone.")
+        return false
+    end
+
+    table.insert(sub.points, index + 1, { x = x, y = y })
+    -- Les frontières déclarées désignent leurs sommets par leur RANG : tout
+    -- ce qui suit l'insertion se décale avec eux.
+    for _, b in ipairs(sub.borders or {}) do
+        if b.from > index then b.from = b.from + 1 end
+        if b.to > index then b.to = b.to + 1 end
+    end
+    RecomputeRegionCenter(sub)
+    ZG.state[subZoneId] = nil
+    ZG:ScheduleBroadcast()
+    return true
+end
+
+-- Retire le sommet de rang `index`. C'est le retour en arrière d'une
+-- insertion : « Annuler le point » ne sait enlever que le dernier.
+function ZG:RemoveRegionPointAt(subZoneId, index)
+    local sub = MyPassage(subZoneId)
+    if not sub or not sub.points or not sub.points[index] then return false end
+    table.remove(sub.points, index)
+    for _, b in ipairs(sub.borders or {}) do
+        if b.from > index then b.from = b.from - 1 end
+        if b.to > index then b.to = b.to - 1 end
+    end
+    PruneBorders(sub)
+    RecomputeRegionCenter(sub)
+    ZG.state[subZoneId] = nil
+    ZG:PruneWelds()
+    ZG:ScheduleBroadcast()
+    return true
+end
+
+-- Soude deux sommets : celui de « b » rejoint celui de « a », aux mêmes
+-- coordonnées. Si l'un des deux était déjà soudé ailleurs, les deux groupes
+-- n'en font plus qu'un — un sommet partagé par trois zones est le cas
+-- normal au coin de trois régions.
+function ZG:WeldPoints(aId, aIndex, bId, bIndex)
+    if aId == bId and aIndex == bIndex then return false end
+    local a = MyPassage(aId)
+    local b = MyPassage(bId)
+    local pa = a and a.shape == "polygon" and a.points and a.points[aIndex]
+    local pb = b and b.shape == "polygon" and b.points and b.points[bIndex]
+    if not pa or not pb then return false end
+    if a.mapID ~= b.mapID then
+        Host.Info("Crossings : ces deux sommets ne sont pas sur la même carte.")
+        return false
+    end
+
+    local weld = pa.weld or pb.weld or NewWeldId()
+    for _, ancienne in ipairs({ pa.weld, pb.weld }) do
+        if ancienne and ancienne ~= weld then
+            for _, entry in ipairs(WeldGroups()[ancienne] or {}) do
+                entry.sub.points[entry.index].weld = weld
+            end
+        end
+    end
+    pa.weld, pb.weld = weld, weld
+    -- « a » fait foi : c'est lui qu'on a désigné en premier. Le déplacement
+    -- sur place suffit à tirer « b » (et tout son groupe) jusqu'à lui.
+    ZG:MoveRegionPoint(aId, aIndex, pa.x, pa.y)
+    return true, weld
+end
+
+-- Remet des sommets dans l'état où ils étaient : coordonnées ET soudure.
+-- C'est le retour en arrière de la carte des zones (« Annuler »). Une seule
+-- fonction pour les trois gestes qui touchent la géométrie — glisser, souder,
+-- séparer — parce qu'ils laissent tous la même trace : une liste de sommets
+-- et ce qu'ils valaient avant.
+--
+-- `avant` : { { subId =, index =, x =, y =, weld = } }. Rend le nombre de
+-- sommets effectivement remis.
+function ZG:RestorePoints(avant)
+    local touched, remis = {}, 0
+    for _, trace in ipairs(avant or {}) do
+        local sub = MyPassage(trace.subId)
+        local point = sub and sub.points and sub.points[trace.index]
+        if point then
+            point.x, point.y, point.weld = trace.x, trace.y, trace.weld
+            touched[sub] = true
+            remis = remis + 1
+        end
+    end
+    for sub in pairs(touched) do
+        RecomputeRegionCenter(sub)
+        ZG.state[sub.id] = nil
+    end
+    -- Une soudure restée seule après le retour en arrière ne confond rien.
+    if remis > 0 then
+        ZG:PruneWelds()
+        ZG:ScheduleBroadcast()
+    end
+    return remis
+end
+
+-- Ce que valent des sommets AVANT qu'on y touche, dans la forme qu'attend
+-- RestorePoints. Les sommets qui se confondent avec eux sont pris aussi :
+-- ils vont bouger ensemble, ils doivent revenir ensemble.
+function ZG:SnapshotPoints(cibles)
+    local avant, vus = {}, {}
+    local function Prendre(subId, index)
+        local cle = subId .. ":" .. index
+        if vus[cle] then return end
+        local sub = ZG:FindSubZone(subId)
+        local point = sub and sub.points and sub.points[index]
+        if not point then return end
+        vus[cle] = true
+        avant[#avant + 1] = { subId = subId, index = index, x = point.x, y = point.y, weld = point.weld }
+    end
+    for _, cible in ipairs(cibles or {}) do
+        Prendre(cible.subId, cible.index)
+        for _, mate in ipairs(ZG:WeldMates(cible.subId, cible.index)) do
+            Prendre(mate.sub.id, mate.index)
+        end
+    end
+    return avant
+end
+
+function ZG:UnweldPoint(subZoneId, index)
+    local sub = MyPassage(subZoneId)
+    local point = sub and sub.points and sub.points[index]
+    if not point or not point.weld then return false end
+    point.weld = nil
+    ZG:PruneWelds()
+    ZG:ScheduleBroadcast()
+    return true
+end
+
+-- La frontière : deux suites de sommets qui se confondent deux à deux. Les
+-- sommets de « b » rejoignent ceux de « a ».
+--
+-- L'appariement suit le contour (les indices triés), dans un sens ou dans
+-- l'autre : on garde celui qui déplace le moins. Sans ça il faudrait désigner
+-- les sommets dans le « bon » ordre — et le bon ordre n'est pas celui qu'on a
+-- en tête en cliquant, puisque deux contours voisins se parcourent en sens
+-- inverse l'un de l'autre.
+--
+-- Rend la liste des couples { a = index, b = index }, ou nil.
+function ZG:WeldSeam(aId, aIndexes, bId, bIndexes)
+    if aId == bId then return nil end
+    local a = MyPassage(aId)
+    local b = MyPassage(bId)
+    if not a or not b or a.shape ~= "polygon" or b.shape ~= "polygon" then return nil end
+    if a.mapID ~= b.mapID then
+        Host.Info("Crossings : ces deux zones ne sont pas sur la même carte.")
+        return nil
+    end
+
+    local ia, ib = {}, {}
+    for _, i in ipairs(aIndexes or {}) do if a.points and a.points[i] then ia[#ia + 1] = i end end
+    for _, i in ipairs(bIndexes or {}) do if b.points and b.points[i] then ib[#ib + 1] = i end end
+    if #ia == 0 or #ia ~= #ib then return nil end
+    table.sort(ia); table.sort(ib)
+
+    local function Ecart(renverse)
+        local total = 0
+        for k = 1, #ia do
+            local pa = a.points[ia[k]]
+            local pb = b.points[ib[renverse and (#ib - k + 1) or k]]
+            total = total + (pa.x - pb.x) ^ 2 + (pa.y - pb.y) ^ 2
+        end
+        return total
+    end
+    local renverse = Ecart(true) < Ecart(false)
+
+    local couples = {}
+    for k = 1, #ia do
+        couples[#couples + 1] = { a = ia[k], b = ib[renverse and (#ib - k + 1) or k] }
+    end
+    for _, couple in ipairs(couples) do
+        if not ZG:WeldPoints(aId, couple.a, bId, couple.b) then return nil end
+    end
+    return couples
 end
 
 -- ── Frontières déclarées ──────────────────────────────────────────────────
@@ -1384,28 +2658,85 @@ function ZG:StyleThemeText(text, theme)
     return text
 end
 
--- Connaissance du NOM DE LA ZONE, indépendante de celle de la Sous-zone.
-function ZG:HasLearnedZoneName(zoneId)
-    return zoneId ~= nil and EnsureCharDB().learnedZones[zoneId] == true
+-- ── Qui sait quoi ───────────────────────────────────────────────────────────
+-- Par personnage, dans ZoneGateCharDB. Les MJ voient tout ; un auteur connait
+-- toujours les noms qu'il a crees.
+local function MJVoitTout() return Host.IsMaster() end
+
+local function Savoir() return EnsureCharDB() end
+local SavoirPourEcrire = Savoir
+
+local function Mien(item) return item ~= nil and item.creator == MyName() end
+
+local function Sait(champ, id)
+    if champ == "learnedZones" and Mien(ZG:GetZone(id)) then return true end
+    if champ == "learnedCountries" and Mien(ZG:GetCountry(id)) then return true end
+    if champ == "learnedContinents" and Mien(ZG:GetContinent(id)) then return true end
+    local connus = Savoir()[champ]
+    return connus ~= nil and connus[id] == true
 end
 
-function ZG:MarkLearnedZoneName(zoneId)
-    if not zoneId or zoneId == "" then return end
-    EnsureCharDB().learnedZones[zoneId] = true
+local function ApprendreNom(champ, id)
+    if not id or id == "" then return end
+    local c = SavoirPourEcrire()
+    c[champ] = c[champ] or {}
+    c[champ][id] = true
 end
+
+-- Connaissance du NOM DE LA ZONE, indépendante de celle de la Sous-zone.
+function ZG:HasLearnedZoneName(zoneId)
+    if zoneId == nil then return false end
+    if MJVoitTout() then return true end
+    return Sait("learnedZones", zoneId)
+end
+
+function ZG:MarkLearnedZoneName(zoneId,grant)
+    ApprendreNom("learnedZones",zoneId,grant)
+end
+
+-- Connaissance du NOM DU PAYS. Un joueur peut connaître une région sans
+-- savoir de quel royaume elle relève : le MJ lui a nommé la vallée, pas la
+-- couronne. Le nom reste masqué jusqu'à ce qu'on y ait mis les pieds.
+function ZG:HasLearnedCountryName(countryId) return countryId ~= nil and countryId ~= "" end
+
+function ZG:MarkLearnedCountryName(countryId,grant)
+    ApprendreNom("learnedCountries",countryId,grant)
+end
+
+-- Connaissance du NOM DU CONTINENT, un cran au-dessus et tout aussi
+-- indépendante : on peut avoir parcouru un royaume sans savoir sur quelle
+-- terre il repose.
+function ZG:HasLearnedContinentName(continentId) return continentId ~= nil and continentId ~= "" end
+
+function ZG:MarkLearnedContinentName(continentId,grant)
+    ApprendreNom("learnedContinents",continentId,grant)
+end
+
+-- Vrai quand on voit tout sans rien avoir appris : le MJ, hors mode joueur.
+-- Exposé parce que les cartes s'en servent pour décider ce qu'elles DESSINENT,
+-- et plus seulement ce qu'elles nomment.
+-- Un auteur de région doit voir ce qu'il dessine.
+local function EstAuteur()
+    local me = MyName()
+    for _, zone in pairs(EnsureDB().zones) do if zone.creator == me then return true end end
+    return false
+end
+function ZG:VoitTout() return not ZG.BROUILLARD or MJVoitTout() or EstAuteur() end
 
 -- Connaissance du NOM DE LA SOUS-ZONE, indépendante de celle de la Zone.
 function ZG:HasLearnedSubZoneName(subZoneId)
-    return subZoneId ~= nil and EnsureCharDB().learnedSubZones[subZoneId] == true
+    if subZoneId == nil then return false end
+    if MJVoitTout() then return true end
+    return Sait("learnedSubZones", subZoneId)
 end
 
-function ZG:MarkLearnedSubZoneName(subZoneId)
-    if not subZoneId or subZoneId == "" then return end
-    EnsureCharDB().learnedSubZones[subZoneId] = true
+function ZG:MarkLearnedSubZoneName(subZoneId,grant)
+    ApprendreNom("learnedSubZones",subZoneId,grant)
 end
 
 -- Un lieu fusionné garde ses anciens ids : un nom appris sous l'un d'eux reste connu.
 function ZG:KnowsPlaceName(place)
+    if place and Mien(ZG:GetZone(place.zoneId)) then return true end
     if not place then return false end
     if ZG:HasLearnedSubZoneName(place.id) then return true end
     for alias in pairs(place.aliases or {}) do
@@ -1421,15 +2752,44 @@ end
 --   2. Région seule     → "<région>"       / "??????"
 --   3. Lieu seul        → "?????"          / "<lieu>"
 --   4. les deux connus  → "<région>"       / "<lieu>"
--- L'auteur de la région voit toujours tout en clair.
+-- Seul le mode MJ voit tout ; être auteur ne débloque pas les noms en joueur.
 function ZG:ResolveBannerText(place, zone)
     if not place or not zone then return nil end
-    local mine = zone.creator == MyName()
-    local zoneKnown = mine or ZG:HasLearnedZoneName(zone.id)
-    local placeKnown = mine or ZG:KnowsPlaceName(place)
+    local zoneKnown = ZG:HasLearnedZoneName(zone.id)
+    local placeKnown = ZG:KnowsPlaceName(place)
     local title = zoneKnown and zone.name or ZG:MaskText(zone.name)
+    -- Le contour de la région porte le nom de la région : l'écrire deux fois,
+    -- en titre et en sous-titre, n'apprend rien.
+    if place.pourRegion then return title, nil end
     local subtitle = placeKnown and place.name or ZG:MaskText(place.name)
+    -- DANS un bâtiment, la région n'apprend plus rien : on sait bien dans quel
+    -- bois se tient la tour, c'est la pièce qu'on vient d'atteindre qui
+    -- compte, et le bâtiment qui la situe (3 novembre 2026).
+    local batiment = ZG:BatimentDe(place)
+    if batiment and batiment.id ~= place.id then
+        return subtitle, (ZG:KnowsPlaceName(batiment) and batiment.name
+            or ZG:MaskText(batiment.name))
+    end
     return title, subtitle
+end
+
+-- Le même couple, mais dans l'ordre de la CARTE : ce qu'on vise d'abord, ce
+-- qui le situe ensuite. Sur un plan, c'est le lieu qu'on cherche et la région
+-- qui le replace ; la bannière, elle, annonce d'abord qu'on entre quelque
+-- part. Deux lectures d'une même chose, et c'est voulu.
+function ZG:ResolveMapText(place, zone)
+    if not place or not zone then return nil end
+    if place.pourRegion then
+        return ZG:HasLearnedZoneName(zone.id) and zone.name or ZG:MaskText(zone.name), nil
+    end
+    local batiment = ZG:BatimentDe(place)
+    if batiment and batiment.id ~= place.id then
+        -- Dans un bâtiment, les deux ordres se rejoignent : la pièce, puis le
+        -- bâtiment.
+        return ZG:ResolveBannerText(place, zone)
+    end
+    local titre, sous = ZG:ResolveBannerText(place, zone)
+    return sous, titre
 end
 
 -- ── Détection de franchissement ───────────────────────────────────────────
@@ -1501,11 +2861,38 @@ end
 -- Renvoie 1 (côté "avant"/dedans), -1 (côté "arrière"/dehors), ou nil si on
 -- est hors de portée (hors bande pour une ligne, ou près du contour pour
 -- une région).
-local function ClassifySide(sub, px, py)
+-- La tranche d'altitude d'un INTÉRIEUR. Une zone ordinaire n'en a pas : sa
+-- hauteur est infinie, exprès — survoler une région, c'est encore y être.
+-- Un bâtiment, lui, se referme : `bas` et `haut` comptent en yards depuis le
+-- `z` relevé en le posant.
+--
+-- Altitude introuvable (carte d'instance sans `.gps`) : on ne fait pas valoir
+-- la tranche. Un intérieur qu'on ne sait pas situer en hauteur se comporte
+-- comme une zone ordinaire, ce qui est bavard mais jamais bloquant ; l'
+-- inverse enfermerait le joueur dehors sans rien dire.
+local function DansLaTranche(sub, pz)
+    if not sub.bas and not sub.haut then return true end
+    if not pz or not sub.z then return true end
+    local dz = pz - sub.z
+    if sub.bas and dz < -sub.bas then return false end
+    if sub.haut and dz > sub.haut then return false end
+    return true
+end
+ZG.DansLaTranche = DansLaTranche
+
+-- Rend aussi la DISTANCE au contour, en yards : c'est elle qui décide de la
+-- découverte (voir ZG:RayonDeVue), et elle est déjà calculée ici — la compter
+-- une seconde fois dans le tick doublerait le travail sur 2000 sommets.
+local function ClassifySide(sub, px, py, pz)
     if sub.shape == "polygon" then
         if not sub.regionReady or not sub.points or #sub.points < 3 then return nil end
-        if MinDistToPolygonEdges(sub.points, px, py) < WIDTH_MARGIN then return nil end
-        return PointInPolygon(sub.points, px, py) and 1 or -1
+        -- Hors de la tranche : dehors, franchement. Pas de zone morte en
+        -- hauteur — un plancher se franchit net, contrairement à un contour
+        -- qu'on longe.
+        if not DansLaTranche(sub, pz) then return -1 end
+        local ecart = MinDistToPolygonEdges(sub.points, px, py)
+        if ecart < WIDTH_MARGIN then return nil, ecart end
+        return (PointInPolygon(sub.points, px, py) and 1 or -1), ecart
     end
 
     local along, across = Project(sub, px, py)
@@ -1514,15 +2901,203 @@ local function ClassifySide(sub, px, py)
     return (along >= 0) and 1 or -1
 end
 
+-- ── Jusqu'où l'on découvre ────────────────────────────────────────────────
+-- On ne voit sur la carte que ce qu'on a approché en jeu. Passer BROUILLARD à
+-- false rend toute la carte visible, comme avant la version 1.8.0.
+ZG.BROUILLARD = true
+ZG.RAYON_DE_VUE = 60 -- yards
+function ZG:RayonDeVue() return ZG.RAYON_DE_VUE end
+
+-- ── Brouillard persistant, indépendant du cadrage et des régions ──────────
+-- Une ligne par yard du monde, avec une union triée d'intervalles X visibles.
+-- La résolution concerne le masque uniquement, pas les couleurs de la carte.
+-- Aucun journal de pas n'est ajouté : revisiter ne grossit pas la sauvegarde.
+local MAILLE = 50 -- lecture de l'ancien format uniquement
+ZG.MAILLE = MAILLE
+local function Brouillard(mapID, pourEcrire)
+    if not mapID then return nil end
+    local p = pourEcrire and SavoirPourEcrire() or Savoir()
+    if not p then return nil end
+    if pourEcrire then
+        p.brouillard=p.brouillard or {}
+        p.brouillard[mapID]=p.brouillard[mapID] or {}
+    end
+    return p.brouillard and p.brouillard[mapID]
+end
+
+local function Union(row,lo,hi)
+    if hi<=lo then return false end
+    -- Recherche binaire du premier intervalle qui touche l'ajout.
+    local left,right=1,#row/2
+    while left<=right do
+        local m=math.floor((left+right)/2)
+        if row[2*m]<lo then left=m+1 else right=m-1 end
+    end
+    local i=left*2-1
+    if row[i] and row[i]<=lo and row[i+1]>=hi then return false end
+    local j=i
+    while row[j] and row[j]<=hi do
+        lo=math.min(lo,row[j]);hi=math.max(hi,row[j+1]);j=j+2
+    end
+    local removed=j-i
+    if removed==0 then
+        table.insert(row,i,hi);table.insert(row,i,lo)
+    else
+        row[i],row[i+1]=lo,hi
+        for k=i+2,#row-removed+2 do row[k]=row[k+removed-2] end
+        for k=#row,#row-removed+3,-1 do row[k]=nil end
+    end
+    row.revision=(row.revision or 0)+1
+    return true
+end
+local function RevealRow(state,y,lo,hi)
+    local row=state.rows[y]
+    if not row then row={};state.rows[y]=row end
+    if not Union(row,lo,hi) then return false end
+    state.revision=state.revision+1
+    ZG.revisionBrouillard=(ZG.revisionBrouillard or 0)+1
+    return true
+end
+local function Disk(state,x,y,r,yieldRow)
+    local changed=false
+    for line=math.floor(y-r),math.floor(y+r) do
+        local dy=line+.5-y
+        if math.abs(dy)<r then
+            local half=math.sqrt(r*r-dy*dy)
+            if RevealRow(state,line,x-half,x+half) then changed=true end
+        end
+        if yieldRow then yieldRow() end
+    end
+    return changed
+end
+
+-- Conversion une seule fois ; les sources restent intactes pour compatibilité.
+-- Le curseur de migration est sauvegardé, une conversion interrompue se reprend.
+local migrations={}
+local scheduled=setmetatable({}, {__mode="k"})
+local function Prepare(grille)
+    if not grille then return nil end
+    local state=grille.surface
+    if not state then
+        state={version=2,rows={},revision=0,circleIndex=0}
+        grille.surface=state
+    end
+    if state.ready or scheduled[state] then return state end
+    local hasLegacy=false
+    for key in pairs(grille) do if type(key)=="number" then hasLegacy=true;break end end
+    if not hasLegacy and (state.circleIndex or 0)>=#(grille.cercles or {}) then state.ready=true;return state end
+    scheduled[state]=true
+    migrations[#migrations+1]=coroutine.create(function()
+        for i=(state.circleIndex or 0)+1,#(grille.cercles or {}) do
+            local c=grille.cercles[i]
+            Disk(state,c.x,c.y,c.r,coroutine.yield)
+            state.circleIndex=i
+        end
+        if not state.legacyDone then
+            for key in pairs(grille) do
+                if type(key)=="number" then
+                    local x=(math.floor(key/4096)-2048)*MAILLE
+                    local y=(key%4096-2048)*MAILLE
+                    for line=y,y+MAILLE-1 do RevealRow(state,line,x,x+MAILLE);coroutine.yield() end
+                end
+            end
+            state.legacyDone=true
+        end
+        state.ready=true;scheduled[state]=nil
+        ZG.revisionBrouillard=(ZG.revisionBrouillard or 0)+1
+    end)
+    return state
+end
+function ZG:PreparerBrouillard(mapID)
+    return Prepare(Brouillard(mapID,true))
+end
+-- Travail limité en lignes ET en temps, indépendant du nombre de pas sauvegardés.
+function ZG:AvancerMigrationBrouillard(limite)
+    local debut=debugprofilestop and debugprofilestop()
+    local n=0
+    while #migrations>0 and n<(limite or 2048) do
+        local job=migrations[1]
+        local ok,err=coroutine.resume(job)
+        if not ok then error(err) end
+        n=n+1
+        if coroutine.status(job)=="dead" then table.remove(migrations,1) end
+        if debut and debugprofilestop()-debut>=1.5 then break end
+    end
+    return n
+end
+local fogWorker=CreateFrame("Frame")
+fogWorker:SetScript("OnUpdate",function() if #migrations>0 then ZG:AvancerMigrationBrouillard() end end)
+
+function ZG:EstVu(mapID,x,y)
+    if ZG:VoitTout() then return true end
+    local grille=Brouillard(mapID,false)
+    local state=grille and grille.surface
+    local row=state and state.rows[math.floor(y)]
+    for i=1,#(row or {}),2 do if x>=row[i] and x<=row[i+1] then return true end end
+    -- Pendant la migration, les appels ponctuels conservent l'ancien savoir.
+    if grille and (not state or not state.ready) then
+        for _,c in ipairs(grille.cercles or {}) do if (x-c.x)^2+(y-c.y)^2<=c.r^2 then return true end end
+        local key=(math.floor(x/MAILLE)+2048)*4096+math.floor(y/MAILLE)+2048
+        return grille[key]~=nil
+    end
+    return false
+end
+local lastPose=setmetatable({}, {__mode="k"})
+function ZG:MarquerVu(mapID,x,y,rayon)
+    if ZG:VoitTout() then return false end
+    rayon=math.max(0,tonumber(rayon) or 0)
+    local state=self:PreparerBrouillard(mapID)
+    if not state or rayon==0 then return false end
+    local last=lastPose[state]
+    if last and last.r==rayon and (x-last.x)^2+(y-last.y)^2<1 then return false end
+    lastPose[state]={x=x,y=y,r=rayon}
+    return Disk(state,x,y,rayon)
+end
+
+-- Tout oublier d'une carte : le MJ rend un joueur à son ignorance.
+function ZG:OublierBrouillard(mapID)
+    self.revisionBrouillard=(self.revisionBrouillard or 0)+1
+    local p = SavoirPourEcrire()
+    if not p.brouillard then return end
+    if mapID then p.brouillard[mapID] = nil else p.brouillard = {} end
+end
+
+-- Oublier TOUT : le brouillard et les noms appris. Sert à éprouver la
+-- découverte sans refaire un personnage — et à rendre sa page blanche à qui
+-- recommence. Rend le nombre de cases effacées, pour le dire.
+function ZG:OublierDecouvertes()
+    self.revisionBrouillard=(self.revisionBrouillard or 0)+1
+    local p = SavoirPourEcrire()
+    local cases = 0
+    for _, grille in pairs(p.brouillard or {}) do
+        for _ in pairs(grille) do cases = cases + 1 end
+    end
+    p.brouillard = {}
+    p.learnedZones, p.learnedSubZones, p.learnedCountries = {}, {}, {}
+    p.playerKnowledge=nil
+    p.receivedKnowledge=nil
+    -- Ce qui avait été appris AVANT le découpage par personnage vit sous « _ »
+    -- et vaut pour tous : l'oublier aussi, sinon la carte garderait des noms
+    -- que plus rien n'explique.
+    local c = ZoneGateCharDB
+    local partage = type(c) == "table" and type(c.parPerso) == "table" and c.parPerso["_"]
+    if type(partage) == "table" then
+        partage.learnedZones, partage.learnedSubZones = {}, {}
+        partage.learnedCountries, partage.brouillard = {}, {}
+    end
+    wipe(ZG.state)
+    return cases
+end
+
 -- Exposé pour le radar d'édition (UI_Radar.lua) : où se trouve le joueur par
 -- rapport à une sous-zone donnée, sans toucher à ZG.state / au ticker.
 -- Renvoie inBand (bool), direction ("forward"/"backward"), ou nil si le
 -- joueur n'est pas dans la même zone/instance.
 function ZG:GetCheckpointStatus(sub)
-    local px, py, _, instanceID = ZG:GetPlayerPose()
+    local px, py, _, instanceID, pz = ZG:GetPlayerPose()
     if not px or sub.mapID ~= instanceID then return nil end
 
-    local side = ClassifySide(sub, px, py)
+    local side = ClassifySide(sub, px, py, pz)
     if side == nil then return false, nil end
     return true, (side == 1) and "forward" or "backward"
 end
@@ -1530,8 +3105,8 @@ end
 -- /crossings debug : ce que la détection voit à la position du joueur.
 function ZG:DebugPosition()
     local px, py, _, instanceID = ZG:GetPlayerPose()
-    if not px then OmegaHub.Print("Crossings : position indisponible."); return end
-    OmegaHub.Print(string.format("Crossings : x %.1f, y %.1f, instance %s", px, py, tostring(instanceID)))
+    if not px then Host.Info("Crossings : position indisponible."); return end
+    Host.Info(string.format("Crossings : x %.1f, y %.1f, instance %s", px, py, tostring(instanceID)))
     local function name(placeId)
         local place = ZG:FindPlace(placeId)
         return place and place.name or "aucun"
@@ -1542,7 +3117,7 @@ function ZG:DebugPosition()
             if sub.mapID == instanceID then
                 count = count + 1
                 local side = ClassifySide(sub, px, py)
-                OmegaHub.Print(string.format("  %s (%s, %s%s) : %s · mémorisé %s · entrée %s · sortie %s",
+                Host.Info(string.format("  %s (%s, %s%s) : %s · mémorisé %s · entrée %s · sortie %s",
                     sub.name or id, sub.shape == "polygon" and "périmètre" or "passage droit",
                     sub.enabled and "actif" or "inactif",
                     sub.shape == "polygon" and (sub.regionReady and ", validé" or ", NON validé") or "",
@@ -1551,10 +3126,10 @@ function ZG:DebugPosition()
             end
         end
     end
-    if count == 0 then OmegaHub.Print("  Aucun passage dans cette instance.") end
+    if count == 0 then Host.Info("  Aucun passage dans cette instance.") end
     local here = {}
     for placeId in pairs(ZG.here) do here[#here + 1] = name(placeId) end
-    OmegaHub.Print("  Lieux actuels : " .. (#here > 0 and table.concat(here, ", ") or "aucun"))
+    Host.Info("  Lieux actuels : " .. (#here > 0 and table.concat(here, ", ") or "aucun"))
 end
 
 -- ── Lieux où se trouve le joueur + sort Arcanum lié au lieu ──────────────
@@ -1710,6 +3285,75 @@ local function IsClosed(sub)
     return sub.shape == "polygon" and sub.regionReady and sub.points and #sub.points >= 3
 end
 
+local function AirePolygone(points)
+    local a = 0
+    for i = 1, #points do
+        local p, q = points[i], points[i % #points + 1]
+        a = a + p.x * q.y - q.x * p.y
+    end
+    return math.abs(a / 2)
+end
+
+-- Le lieu de la plus PETITE zone fermée qui contient ce point, et la zone
+-- elle-même. Une zone dessinée DANS une autre — un sanctuaire au milieu
+-- d'une forêt — rend le sanctuaire, pas la forêt : c'est la plus petite qui
+-- dit où l'on est.
+--
+-- C'est ce qui permet d'imbriquer sans rien déclarer. Deux zones qui se
+-- touchent par le côté se passent la main toutes seules (deux franchissements
+-- dans la même seconde, voir ZG:Tick) ; deux zones emboîtées, non — on sort
+-- de la petite sans entrer nulle part. Cette fonction comble ce trou.
+-- ── Dedans, le dehors ne compte plus ────────────────────────────────────
+-- Le bâtiment où se tient un point, ou nil. Un intérieur est bâti où l'on
+-- veut sur la carte du monde — SOUS sa région, le plus souvent, pour les
+-- images par seconde — et ses cloisons croisent alors des frontières de plein
+-- air qui n'ont rien à voir avec lui : on traversait des lieux de la forêt en
+-- marchant dans une cave (3 novembre 2026).
+--
+-- Dès qu'on est dans un bâtiment, les zones du dehors et le contour de la
+-- région sont donc ignorés, ici comme dans ZG:Tick.
+function ZG:BatimentContenant(px, py, mapID, pz)
+    local trouve, aireMin
+    for _, zone in pairs(EnsureDB().zones) do
+        for _, sub in pairs(zone.subZones) do
+            if sub.enabled and sub.mapID == mapID and sub.enterPlace
+                and IsClosed(sub) and ZG.DansLaTranche(sub, pz)
+                and PointInPolygon(sub.points, px, py) then
+                local batiment = ZG:BatimentDe(zone.places[sub.enterPlace])
+                if batiment then
+                    local aire = AirePolygone(sub.points)
+                    if not aireMin or aire < aireMin then trouve, aireMin = batiment, aire end
+                end
+            end
+        end
+    end
+    return trouve
+end
+
+function ZG:LieuContenant(px, py, mapID, exclure, pz)
+    local batiment = ZG:BatimentContenant(px, py, mapID, pz)
+    local lieu, laZone, aireMin
+    for _, zone in pairs(EnsureDB().zones) do
+        for id, sub in pairs(zone.subZones) do
+            if id ~= exclure and sub.enabled and sub.mapID == mapID and sub.enterPlace
+                and IsClosed(sub) and ZG.DansLaTranche(sub, pz)
+                and PointInPolygon(sub.points, px, py) then
+                -- Dans un bâtiment, seules ses pièces répondent.
+                local sien = batiment == nil
+                if batiment then
+                    local bat = ZG:BatimentDe(zone.places[sub.enterPlace])
+                    sien = bat ~= nil and bat.id == batiment.id
+                end
+                if sien then
+                    local aire = AirePolygone(sub.points)
+                    if not aireMin or aire < aireMin then lieu, laZone, aireMin = sub.enterPlace, id, aire end
+                end
+            end
+        end
+    end
+    return lieu, laZone
+end
+
 -- ── Auras imposées ────────────────────────────────────────────────────────
 -- Tant que le joueur est dans un passage, ses auras sont posées et reposées
 -- si elles disparaissent (retirées à la main, mort, connexion). Dehors,
@@ -1744,11 +3388,16 @@ local function HasPlayerAura(spellID)
     return false
 end
 
-local function SendAuraCommand(command)
+-- `auraMode` : un ID nu devient .aura (apply) ou .unaura (remove).
+function ZG.ServerCommand(command, auraMode)
     if OS2 and OS2.ModuleRules and OS2.ModuleRules.ExecuteServerCommand then
-        return OS2.ModuleRules.ExecuteServerCommand(command)
+        return OS2.ModuleRules.ExecuteServerCommand(command, auraMode)
     end
     return pcall(SendChatMessage, command, "GUILD")
+end
+
+local function SendAuraCommand(command)
+    return ZG.ServerCommand(command)
 end
 
 -- Dedans : périmètre fermé dont le dernier côté stable est l'intérieur, ou
@@ -1774,13 +3423,19 @@ function ZG:SetAurasEnabled(enabled)
     ZoneGateCharDB = ZoneGateCharDB or {}
     ZoneGateCharDB.aurasOff = not enabled or nil
     wipe(auraSent)
-    OmegaHub.Print(enabled and "Crossings : auras des passages |cff66e673activées|r." or "Crossings : auras des passages |cffe6c94ddésactivées|r.")
+    Host.Info(enabled and "Crossings : auras des passages |cff66e673activées|r." or "Crossings : auras des passages |cffe6c94ddésactivées|r.")
     if ZoneGatePanel and ZoneGatePanel.RefreshAuraToggle then ZoneGatePanel:RefreshAuraToggle() end
 end
 
 function ZG:HoldAuras()
     auraReadyAt = GetTime() + AURA_DELAY
     wipe(auraSent)
+end
+
+-- L'aura que pose l'action d'arrivée d'un lieu (sa commande est un simple ID).
+local function PlaceAura(place)
+    local id = place and place.actionEnterEnabled and tostring(place.actionCommand or ""):match("^%s*(%d+)%s*$")
+    return id and tonumber(id) or nil
 end
 
 local function SyncAuras(instanceID)
@@ -1794,6 +3449,18 @@ local function SyncAuras(instanceID)
         end
     end
     local forced, now = ForcedAuras(), GetTime()
+    -- Lieux où l'on se tient : leur aura est gardée. Si l'action de départ est
+    -- décochée, elle reste au joueur quand il s'en va (rien à retirer).
+    for placeId in pairs(ZG:AurasEnabled() and ZG.here or {}) do
+        local place = ZG:FindPlace(placeId)
+        local id = PlaceAura(place)
+        if id and place.actionLeaveEnabled then
+            wanted[id] = true
+        elseif id and not wanted[id] and not HasPlayerAura(id) and now - (auraSent[id] or 0) >= AURA_RETRY then
+            auraSent[id] = now
+            SendAuraCommand(".aura " .. id .. " self")
+        end
+    end
     for spellID in pairs(wanted) do
         if not HasPlayerAura(spellID) and now - (auraSent[spellID] or 0) >= AURA_RETRY then
             auraSent[spellID] = now
@@ -1821,15 +3488,36 @@ function ZG:ReleaseAuras()
 end
 
 function ZG:Tick()
-    local px, py, _, instanceID = ZG:GetPlayerPose()
+    local px, py, _, instanceID, pz = ZG:GetPlayerPose()
     if not px then return end
+    local rayon = ZG:RayonDeVue()
+    -- La découverte dépend uniquement de la position et de la portée visuelle.
+    ZG:MarquerVu(instanceID, px, py, rayon)
+
+    -- Dans un bâtiment, le dehors ne compte plus : son intérieur est bâti
+    -- ailleurs sur la carte du monde, et ses cloisons croisent des frontières
+    -- de plein air qui n'ont rien à voir avec lui. On GÈLE ces zones-là
+    -- plutôt que de les oublier : en ressortant on retrouve l'état qu'on
+    -- avait en entrant, sans bannière en double.
+    local batimentIci = ZG:BatimentContenant(px, py, instanceID, pz)
 
     local live, crossings = {}, {}
     for _, zone in pairs(EnsureDB().zones) do
         for id, sub in pairs(zone.subZones) do
-            if sub.enabled and sub.mapID == instanceID then
+            -- Gelée : vivante, mais on ne la regarde pas tant qu'on est
+            -- ailleurs qu'elle — dans un bâtiment pour le dehors, dehors pour
+            -- les cloisons d'un bâtiment.
+            local sienne = true
+            if batimentIci then
+                local bat = sub.enterPlace and ZG:BatimentDe(zone.places[sub.enterPlace])
+                sienne = bat ~= nil and bat.id == batimentIci.id
+            end
+            if sub.enabled and sub.mapID == instanceID and not sienne then
                 live[id] = true
-                local side = ClassifySide(sub, px, py)
+            elseif sub.enabled and sub.mapID == instanceID then
+                live[id] = true
+                local side, ecart = ClassifySide(sub, px, py, pz)
+                -- Voir ou traverser un lieu dévoile son terrain, pas son nom.
                 if side then
                     local prev = ZG.state[id]
                     if prev and prev ~= side then
@@ -1881,8 +3569,20 @@ function ZG:Tick()
         exit.merged, entry.merged = true, true
         ZG:TriggerCrossing(entry.sub, exit.from, entry.to)
     end
+    -- Zone emboîtée : sortir de la petite ne mène pas « nulle part », mais
+    -- dans celle qui l'entoure. On le cherche APRÈS la fusion, sinon deux
+    -- zones voisines ne se reconnaîtraient plus comme un passage direct.
     for _, c in ipairs(crossings) do
-        if not c.merged then ZG:TriggerCrossing(c.sub, c.from, c.to) end
+        if not c.merged then
+            if c.from and not c.to then
+                local lieu, laZone = ZG:LieuContenant(px, py, instanceID, c.sub.id, pz)
+                if lieu then
+                    c.to, c.retour = lieu, true
+                    ZG.here[lieu] = laZone
+                end
+            end
+            ZG:TriggerCrossing(c.sub, c.from, c.to, c.retour)
+        end
     end
 
     for placeId, source in pairs(ZG.here) do
@@ -1894,8 +3594,7 @@ end
 
 -- Action d'un lieu au passage : un message local (texte imprimé dans VOTRE
 -- chat) et/ou une commande (aura ou brute — gérée via
--- OS2.ModuleRules.ExecuteServerCommand comme les règles d'aura de
--- Lantern/Torch : ça n'exécute pas de code, juste un message envoyé au
+-- ZG.ServerCommand : ça n'exécute pas de code, juste un message envoyé au
 -- serveur qui décide seul quoi en faire). Inconditionnel pour TOUT joueur
 -- qui passe, y compris dans un lieu créé par quelqu'un d'autre — volontaire,
 -- pour qu'un MJ puisse forcer un message/une aura à un joueur sans que
@@ -1906,14 +3605,19 @@ function ZG:RunPlaceAction(place, mode)
     if not enabled then return end
 
     if place.actionMessage and place.actionMessage ~= "" then
-        OmegaHub.Print(place.actionMessage)
+        Host.Info(place.actionMessage)
     end
 
-    if place.actionCommand and place.actionCommand ~= "" and OS2 and OS2.ModuleRules and OS2.ModuleRules.ExecuteServerCommand then
+    if place.actionCommand and place.actionCommand ~= "" then
         -- Un ID numérique = raccourci "aura" : appliquée en arrivant, retirée
         -- en partant (ExecuteServerCommand préfixe .aura/.unaura tout seul si
         -- la commande n'est qu'un nombre).
-        OS2.ModuleRules.ExecuteServerCommand(place.actionCommand, (mode == "enter") and "apply" or "remove")
+        local id = PlaceAura(place)
+        if id and mode == "enter" then
+            if not ZG:AurasEnabled() then return end
+            auraSent[id] = GetTime() -- la garde (SyncAuras) ne la redemande pas aussitôt
+        end
+        ZG.ServerCommand(place.actionCommand, (mode == "enter") and "apply" or "remove")
     end
 end
 
@@ -1927,13 +3631,9 @@ local function ResolveSoundValue(value)
     if value == "" then return end
 
     local asId = tonumber(value)
-    if asId and PlaySound then
-        local ok, played = pcall(PlaySound, asId, "Master")
-        if ok and played then return end
-    end
-    if PlaySoundFile then
-        pcall(PlaySoundFile, value, "Master")
-    end
+    -- Par Host.Son : la case « Couper le son » des parametres les tait aussi.
+    if asId and Host.Son(asId, "Master") then return end
+    Host.SonFichier(value, "Master")
 end
 
 -- direction = "forward" (arrivée : son d'entrée) | "backward" (départ : son de sortie).
@@ -1945,10 +3645,15 @@ end
 
 -- Bannière et son du lieu d'arrivée ; sans lieu d'arrivée, seulement le son
 -- de sortie du lieu quitté. Puis les actions : départ, ensuite arrivée.
-function ZG:TriggerCrossing(sub, fromId, toId)
+-- `retour` : on ne fait que retrouver le lieu qui nous entourait déjà (on
+-- sort d'une zone dessinée DANS une autre). La bannière s'affiche — c'est
+-- tout l'intérêt, on revient dans la grande forêt — mais pas les actions :
+-- on n'a jamais quitté ce lieu, son aura est encore posée.
+function ZG:TriggerCrossing(sub, fromId, toId, retour)
     local from, fromZone = ZG:FindPlace(fromId)
     local to, toZone = ZG:FindPlace(toId)
 
+    -- Les noms proviennent d'une connaissance reçue, jamais du franchissement.
     if to then
         local theme = ZG:ResolveTheme(to, toZone)
         local title, subtitle = ZG:ResolveBannerText(to, toZone)
@@ -1960,7 +3665,14 @@ function ZG:TriggerCrossing(sub, fromId, toId)
         ZG:PlayCrossingSound(ZG:ResolveTheme(from, fromZone), "backward")
     end
 
+    -- Le lieu quitté l'est pour de bon, même si on retombe dans celui qui
+    -- l'entourait : son action de départ part, et son aura avec. Seule
+    -- l'arrivée est muette — on n'a jamais quitté le grand lieu, son action
+    -- d'entrée a déjà tourné et son aura est encore posée. Avec le contour
+    -- d'une région, TOUTE sortie de lieu est un retour : couper les deux
+    -- aurait laissé les auras de lieu sur le dos du joueur.
     if from and from ~= to then ZG:RunPlaceAction(from, "leave") end
+    if retour then return end
     if to and to ~= from then ZG:RunPlaceAction(to, "enter") end
 end
 
@@ -1970,14 +3682,23 @@ end
 -- est chunké (l'état complet, potentiellement gros) — voir
 -- BroadcastInitiative/HandleInitiativeChunk dans Character/Core.lua.
 
--- Points d'une région, encodés "x1,y1;x2,y2;..." — pas de Enc() nécessaire
--- (que des chiffres/points/tirets/virgules/points-virgules, jamais de ":").
+-- Points d'une région, encodés "x1,y1[,nom][~soudure];x2,y2;..." — pas de
+-- Enc() nécessaire (que des chiffres/points/tirets/virgules/points-virgules,
+-- jamais de ":"). Le nom est libre, donc il vient en dernier de sa partie et
+-- le tilde sépare la soudure : CleanPointName retire les deux séparateurs.
+--
+-- Une chaîne écrite avant les soudures n'a pas de tilde et se relit telle
+-- quelle ; une chaîne qui en porte, relue par un addon plus ancien, verra la
+-- soudure finir dans le nom du sommet. C'est laid et sans conséquence : le
+-- nom d'un sommet ne sert qu'à le retrouver dans une liste.
 local function PackPoints(points)
     if not points or #points == 0 then return "" end
     local parts = {}
     for _, p in ipairs(points) do
-        local name = p.name and (p.name:gsub("[;,:|\n\r]", " ")) or nil
-        table.insert(parts, string.format("%.1f,%.1f", p.x, p.y) .. (name and name ~= "" and ("," .. name) or ""))
+        local name = p.name and (p.name:gsub("[;,:|~\n\r]", " ")) or nil
+        table.insert(parts, string.format("%.1f,%.1f", p.x, p.y)
+            .. (name and name ~= "" and ("," .. name) or "")
+            .. (p.weld and ("~" .. p.weld) or ""))
     end
     return table.concat(parts, ";")
 end
@@ -2019,12 +3740,35 @@ local function UnpackPoints(str)
     local points = {}
     if not str or str == "" then return points end
     for chunk in str:gmatch("[^;]+") do
-        local x, y, name = chunk:match("^(%-?[%d.]+),(%-?[%d.]+),?(.*)$")
+        local corps, weld = chunk:match("^([^~]*)~?(.*)$")
+        local x, y, name = (corps or ""):match("^(%-?[%d.]+),(%-?[%d.]+),?(.*)$")
         if x and y then
-            table.insert(points, { x = tonumber(x), y = tonumber(y), name = name ~= "" and name or nil })
+            table.insert(points, {
+                x = tonumber(x), y = tonumber(y),
+                name = name ~= "" and name or nil,
+                weld = weld ~= "" and weld or nil,
+            })
         end
     end
     return points
+end
+
+-- La base commune plie les points dans la MÊME forme (voir
+-- LesContesMalveillants_MJ/CrossingsBase.lua) : une seule écriture du format,
+-- sinon une l'oublie — ce qui est arrivé avec la soudure.
+ZG.PackPoints, ZG.UnpackPoints = PackPoints, UnpackPoints
+
+-- L'emplacement d'un bâtiment, encodé "carte,x,y" — mêmes chiffres, même
+-- absence de Enc().
+local function PackEmplacement(e)
+    if not (e and e.x and e.y) then return "" end
+    return string.format("%d,%.2f,%.2f", tonumber(e.mapID) or 0, e.x, e.y)
+end
+
+local function UnpackEmplacement(str)
+    local m, x, y = (str or ""):match("^([%-%d]+),([%-%d.]+),([%-%d.]+)$")
+    if not x then return nil end
+    return { mapID = tonumber(m), x = tonumber(x), y = tonumber(y) }
 end
 
 -- Une couleur, encodée "r,g,b" (ou "r,g,b,a" si withAlpha) — mêmes chiffres
@@ -2077,16 +3821,41 @@ local function PackState()
         end
     end
 
+    for uid, u in pairs(db.univers) do
+        if u.creator == me then
+            local contenu, places = {}, {}
+            for id in pairs(u.contenu or {}) do contenu[#contenu + 1] = id end
+            for id, p in pairs(u.places or {}) do
+                places[#places + 1] = string.format("%s,%.1f,%.1f,%s", id, p.x, p.y, tostring(p.e or 1))
+            end
+            table.insert(lines, table.concat({ "UNIVERS", Enc(uid), Enc(u.name),
+                table.concat(contenu, ","), table.concat(places, ";") }, SEP))
+        end
+    end
+
+    -- Les continents avant les pays : un pays s'y range.
+    for ctid, continent in pairs(db.continents) do
+        if continent.creator == me then
+            table.insert(lines, table.concat({ "CONTINENT", Enc(ctid), Enc(continent.name) }, SEP))
+        end
+    end
+
     for cid, country in pairs(db.countries) do
         if country.creator == me then
-            table.insert(lines, table.concat({ "COUNTRY", Enc(cid), Enc(country.name) }, SEP))
+            -- Le continent en queue : un auteur plus ancien ne l'envoie pas,
+            -- et son pays revient sans continent, ce qu'il était.
+            table.insert(lines, table.concat({ "COUNTRY", Enc(cid), Enc(country.name),
+                Enc(country.continentId or "") }, SEP))
         end
     end
 
     -- Ordre : la région, ses lieux, puis ses passages (qui les référencent).
     for zid, zone in pairs(db.zones) do
         if zone.creator == me then
-            table.insert(lines, table.concat({ "ZONE", Enc(zid), Enc(zone.name), Enc(zone.themeId or ""), Enc(zone.countryId or "") }, SEP))
+            -- La couleur en queue : un auteur plus ancien ne l'envoie pas, et
+            -- la région reprend alors la teinte tirée de son identifiant.
+            table.insert(lines, table.concat({ "ZONE", Enc(zid), Enc(zone.name), Enc(zone.themeId or ""), Enc(zone.countryId or ""),
+                zone.couleur and PackColor(zone.couleur) or "" }, SEP))
             for pid, place in pairs(zone.places) do
                 local aliases = {}
                 for alias in pairs(place.aliases or {}) do aliases[#aliases + 1] = Enc(alias) end
@@ -2098,6 +3867,20 @@ local function PackState()
                     Enc(place.arcEnterSpell or ""), Enc(place.arcExitSpell or ""),
                     Enc(place.arcVault or "phase"), (place.arcToggle == false) and 0 or 1,
                     table.concat(aliases, ","),
+                    -- Les deux champs de la porte, ajoutés en queue : un
+                    -- auteur plus ancien ne les envoie pas, et le lieu reçu
+                    -- est alors un lieu ordinaire, ce qu'il est. Le contour
+                    -- de la région suit la même règle : reçu d'un auteur plus
+                    -- ancien, c'est un lieu nommé comme sa région.
+                    place.porte and 1 or 0, Enc(place.parent or ""),
+                    place.pourRegion and 1 or 0, place.batiment and 1 or 0,
+                    place.couleur and PackColor(place.couleur) or "",
+                    -- L'emplacement du bâtiment, en queue à son tour : reçu
+                    -- d'un auteur plus ancien, il n'y en a pas, et c'est
+                    -- l'empreinte qui dit où le point se pose. Puis l'étage
+                    -- d'une pièce, même règle : absent, c'est le rez.
+                    PackEmplacement(place.emplacement),
+                    place.niveau or "",
                 }, SEP))
             end
             for sid, sub in pairs(zone.subZones) do
@@ -2107,6 +3890,10 @@ local function PackState()
                     Enc(sub.shape or "line"), sub.regionReady and 1 or 0, PackPoints(sub.points),
                     Enc(sub.enterPlace or ""), Enc(sub.leavePlace or ""), PackBorders(sub.borders),
                     PackAuras(sub.auras),
+                    -- La tranche d'un intérieur, en queue : un auteur plus
+                    -- ancien ne l'envoie pas, et sa zone est alors de hauteur
+                    -- infinie, ce qu'elle était.
+                    sub.z or "", sub.bas or "", sub.haut or "",
                 }, SEP))
             end
         end
@@ -2144,11 +3931,29 @@ local function ApplyStateLine(line, sender)
                 bannerWidth = math.max(400,math.min(900,tonumber(fields[27]) or 600)),
             }
         end
+    elseif tag == "UNIVERS" then
+        local id = fields[2]
+        if id and id ~= "" then
+            local u = { id = id, name = fields[3] or "", creator = sender, contenu = {}, places = {} }
+            for element in (fields[4] or ""):gmatch("[^,]+") do u.contenu[element] = true end
+            for element, x, y, e in (fields[5] or ""):gmatch("([^,;]+),([^,;]+),([^,;]+),([^,;]+)") do
+                u.places[element] = { x = tonumber(x), y = tonumber(y), e = tonumber(e) or 1 }
+            end
+            ZoneGateDB.univers = ZoneGateDB.univers or {}
+            ZoneGateDB.univers[id] = u
+        end
+    elseif tag == "CONTINENT" then
+        local id, name = fields[2], fields[3]
+        if id and id ~= "" then
+            ZoneGateDB.continents = ZoneGateDB.continents or {}
+            ZoneGateDB.continents[id] = { id = id, name = name or "", creator = sender }
+        end
     elseif tag == "COUNTRY" then
         local id, name = fields[2], fields[3]
         if id and id ~= "" then
             ZoneGateDB.countries = ZoneGateDB.countries or {}
-            ZoneGateDB.countries[id] = { id = id, name = name or "", creator = sender }
+            ZoneGateDB.countries[id] = { id = id, name = name or "", creator = sender,
+                continentId = (fields[4] and fields[4] ~= "") and fields[4] or nil }
         end
     elseif tag == "ZONE" then
         local id, name, themeId, countryId = fields[2], fields[3], fields[4], fields[5]
@@ -2161,6 +3966,7 @@ local function ApplyStateLine(line, sender)
             zone.name, zone.creator = name, sender
             zone.themeId = (themeId and themeId ~= "") and themeId or nil
             zone.countryId = (countryId and countryId ~= "") and countryId or nil
+            zone.couleur = (fields[6] and fields[6] ~= "") and UnpackColor(fields[6]) or nil
             zone.subZones = zone.subZones or {}
             zone.places = zone.places or {}
         end
@@ -2176,6 +3982,14 @@ local function ApplyStateLine(line, sender)
             place.arcVault = (fields[12] == "personal") and "personal" or "phase"
             place.arcToggle = fields[13] ~= "0"
             for alias in (fields[14] or ""):gmatch("[^,]+") do place.aliases[alias] = true end
+            place.porte = fields[15] == "1" or nil
+            place.parent = (fields[16] and fields[16] ~= "") and fields[16] or nil
+            place.pourRegion = fields[17] == "1" or nil
+            place.batiment = fields[18] == "1" or nil
+            place.couleur = (fields[19] and fields[19] ~= "") and UnpackColor(fields[19]) or nil
+            place.emplacement = UnpackEmplacement(fields[20])
+            local niveau = tonumber(fields[21])
+            place.niveau = (niveau and niveau ~= 0) and math.floor(niveau) or nil
             zone.places[id] = place
         end
     elseif tag == "PASS" then
@@ -2194,6 +4008,8 @@ local function ApplyStateLine(line, sender)
                 leavePlace = (fields[15] and fields[15] ~= "") and fields[15] or nil,
                 borders = UnpackBorders(fields[16]),
                 auras = UnpackAuras(fields[17]),
+                z = tonumber(fields[18]),
+                bas = tonumber(fields[19]), haut = tonumber(fields[20]),
             }
         end
     elseif tag == "SUB" then
@@ -2251,6 +4067,12 @@ local function ApplyState(payload, sender)
     for cid, country in pairs(db.countries) do
         if country.creator == sender then db.countries[cid] = nil end
     end
+    for uid, u in pairs(db.univers) do
+        if u.creator == sender then db.univers[uid] = nil end
+    end
+    for ctid, continent in pairs(db.continents) do
+        if continent.creator == sender then db.continents[ctid] = nil end
+    end
     for line in payload:gmatch("[^\n]+") do
         ApplyStateLine(line, sender)
     end
@@ -2258,6 +4080,12 @@ local function ApplyState(payload, sender)
         ZoneGatePanel:RefreshAll()
     end
 end
+
+-- Exposés comme PackPoints/UnpackPoints : la base commune et le banc ont
+-- besoin de l'écriture exacte qui part sur le réseau, pas d'une copie qui
+-- finirait par en différer d'un champ.
+ZG.PackState, ZG.ApplyState = PackState, ApplyState
+ZG.ApplyStateLine = ApplyStateLine
 
 local stateMsgSeq = 0
 
@@ -2494,13 +4322,15 @@ function ZG:RevokeZoneGrant(zoneId, targetName)
 end
 
 function ZG:ForgetLearnedZoneName(zoneId)
-    if not zoneId then return end
-    EnsureCharDB().learnedZones[zoneId] = nil
+    local s = Savoir()
+    if zoneId and s and s.learnedZones then s.learnedZones[zoneId] = nil end
+    if zoneId and s and s.receivedKnowledge and s.receivedKnowledge.learnedZones then s.receivedKnowledge.learnedZones[zoneId]=nil end
 end
 
 function ZG:ForgetLearnedSubZoneName(subZoneId)
-    if not subZoneId then return end
-    EnsureCharDB().learnedSubZones[subZoneId] = nil
+    local s = Savoir()
+    if subZoneId and s and s.learnedSubZones then s.learnedSubZones[subZoneId] = nil end
+    if subZoneId and s and s.receivedKnowledge and s.receivedKnowledge.learnedSubZones then s.receivedKnowledge.learnedSubZones[subZoneId]=nil end
 end
 
 local function HandleGrant(rest)
@@ -2508,9 +4338,11 @@ local function HandleGrant(rest)
     if not scope or not id or id == "" then return end
     if StripRealm(targetName or ""):lower() ~= MyName():lower() then return end
     if scope == "Z" then
-        ZG:MarkLearnedZoneName(id)
+        ZG:MarkLearnedZoneName(id,true)
+    elseif scope == "C" then
+        ZG:MarkLearnedCountryName(id,true)
     elseif scope == "S" then
-        ZG:MarkLearnedSubZoneName(id)
+        ZG:MarkLearnedSubZoneName(id,true)
     else
         return
     end
@@ -2565,7 +4397,7 @@ function ZG:RegisterNetwork()
     netFrame:RegisterEvent("CHAT_MSG_ADDON")
     -- Rejoint le canal global tout de suite (pas d'attente d'un premier
     -- broadcast) pour qu'il ait le temps d'être prêt côté serveur avant le
-    -- premier SYNC (voir C_Timer.After dans Enable).
+    -- premier SYNC (voir ZG.Apres dans Enable).
     EnsureBroadcastChannel()
 end
 

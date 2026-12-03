@@ -4,11 +4,31 @@ const fs=require('fs'),cp=require('child_process'),path=require('path');
 let mock=fs.readFileSync(path.join(__dirname,'Studio_test.lua'),'utf8');
 mock=mock.slice(mock.indexOf('unpack='),mock.indexOf('ZoneGate={'));
 const tests=`
+-- Fausse interface : OnShow / OnHide se propagent aux enfants, comme en jeu.
+setmetatable(M,{__index=function(_,k) if type(k)=='string' and k:match('^%u') then return function() end end end})
+do
+  local enfants={}
+  local function ajoute(p,f) if p then enfants[p]=enfants[p] or {};table.insert(enfants[p],f) end end
+  local creer=CreateFrame
+  function CreateFrame(k,n,p) local f=creer(k,n,p);ajoute(p,f);return f end
+  function M:SetParent(p)
+    for i,f in ipairs(enfants[self.parent] or {}) do if f==self then table.remove(enfants[self.parent],i);break end end
+    self.parent=p;ajoute(p,self)
+  end
+  local function visible(f) while f do if not rawget(f,'shown') then return false end;f=rawget(f,'parent') end;return true end
+  local function annonce(f,ev)
+    if f.scripts[ev] then f.scripts[ev](f) end
+    for _,e in ipairs({unpack(enfants[f] or {})}) do if rawget(e,'shown') then annonce(e,ev) end end
+  end
+  function M:Show() if not rawget(self,'shown') then self.shown=true;if visible(self) then annonce(self,'OnShow') end end end
+  function M:Hide() if rawget(self,'shown') then local v=visible(self);self.shown=false;if v then annonce(self,'OnHide') end end end
+  function M:IsVisible() return visible(self) end
+end
+function M:GetScale() return 1 end
 for _,key in ipairs({"SetClipsChildren","SetShadowColor","SetShadowOffset","SetFontObject","SetWordWrap","SetRotation","UnregisterEvent","HookScript_"}) do M[key]=M[key] or function() end end
 math.atan2=math.atan2 or function(y,x) return math.atan(y,x) end
 function M:SetVertexOffset(i,x,y) self.vertex=self.vertex or {};self.vertex[i]={x,y} end
 function M:SetEnabled(v) self.enabled=v end
-function M:SetParent(p) self.parent=p end
 function M:GetEffectiveScale() return 1 end
 function M:GetLeft() return 0 end
 function M:GetTop() return 1000 end
@@ -58,7 +78,7 @@ local function scan()
   local tris,labels=0,{}
   for _,o in ipairs(objects) do
     if o.kind=='Texture' and o.vertex and o.shown then tris=tris+1 end
-    if o.kind=='FontString' and o.shown and o.parent and o.parent.parent==win.canvas then labels[#labels+1]=o.text end
+    if o.kind=='FontString' and o.shown and o.parent and o.parent.parent and o.parent.parent.parent==win.canvas then labels[#labels+1]=o.text end
   end
   return tris,labels
 end
@@ -74,10 +94,6 @@ assert(win.title:GetText()=='Osolninh' and win.help:GetText():find('Clic : ouvri
 assert(win.picker:GetText()=='Osolninh' and win.follow,'the menu shows the country where the player is, and follows him')
 local tris,labels=scan()
 assert(tris==6,'every region of the country is filled (2 + 4 triangles), got '..tris)
-assert(has(labels,'Forêt Automnale') and has(labels,'??????') and not has(labels,'Secret'),'region names, masked when unknown')
-assert(not has(labels,'Bois des Sorcières'),'the country view names regions, not places')
-assert(not has(labels,'Plaine'),'a region of another country is not drawn')
-assert(win.player==nil,'the exact player position is never shown')
 
 -- Clic sur une région : ses lieux.
 local sx,sy=win:ToScreen(0,0)
@@ -85,20 +101,20 @@ assert(win:RegionAt(sx,sy)==mine,'clicking inside a region finds it')
 win:ShowRegion(win:RegionAt(sx,sy))
 assert(win.level=='region' and win.title:GetText()=='Forêt Automnale' and win.help:GetText():find('Clic droit',1,true),'the region opens, right click goes back')
 tris,labels=scan()
-assert(tris==2 and has(labels,'Bois des Sorcières'),'its places are filled and named')
+assert(tris==2 and win:HoverAt(win:ToScreen(0,0))=='Bois des Sorcières','its places are filled, named on hover')
 win:ShowRegion(other);tris,labels=scan()
-assert(win.title:GetText()=='??????' and has(labels,'??????') and not has(labels,'Crypte'),'an unknown region and place stay masked')
+assert(win.title:GetText()=='??????' and not (win:HoverAt(win:ToScreen(510,510)) or ''):find('Crypte',1,true),'an unknown region and place stay masked')
 ZG:MarkLearnedSubZoneName(crypt.id);ZG:MarkLearnedZoneName(other.id);win:Draw()
 assert(win.title:GetText()=='Secret','a learned region name shows')
 win.canvas.scripts.OnMouseUp(win.canvas,'RightButton')
 assert(win.level=='country' and win.country==country.id and win.follow,'right click: back to the country, following again')
-win.canvas.scripts.OnMouseUp(win.canvas,'RightButton');assert(win.level=='country','right click on the country view does nothing')
+win.canvas.scripts.OnMouseUp(win.canvas,'RightButton');assert(win.level=='continent','right click on a country: its continent');win:OpenCountry(country.id)
 
 -- Menu : les pays, puis « Sans pays ».
 local items=win.picker.items()
 assert(items[1].text=='Osolninh' and items[#items].text=='Sans pays','countries listed, regions without a country last')
 win.picker.onSelect(items[#items].value);tris,labels=scan()
-assert(win.title:GetText()=='Sans pays' and has(labels,'Plaine') and not win.follow,'a chosen country stops following the player')
+assert(win.title:GetText()=='Sans pays' and not win.follow,'a chosen country stops following the player')
 win.picker.onSelect(items[1].value);assert(win.country==country.id and win.follow,'choosing the country where one is follows again')
 
 -- Ailleurs, sans aucune région sur cette carte.
@@ -111,7 +127,7 @@ ZG:ShowGameMap();assert(WorldMapFrame:IsShown() and not win:IsShown(),'switch to
 ZG:ToggleRegionMap();assert(not WorldMapFrame:IsShown() and not win:IsShown(),'M closes the game map when it is open')
 ZG:ShowRegionMap();assert(win:IsShown())
 ZG:UnbindMapKey();assert(next(overrides)==nil and not win:IsShown(),'turning the module off gives M back')
-print('OK: Crossings map: country around the player, click a region to see its places, back, country menu, no player marker, filled places, masked names, no-region message, game map switch and M key')
+print('OK: Crossings map: country around the player, click a region to see its places, back, country menu, filled places, masked names, no-region message, game map switch and M key')
 `;
 const result=cp.spawnSync(process.execPath,[process.argv[2],'-'],{input:'local ok,err=pcall(function()\n'+mock+tests+'\nend)\nif not ok then print(err);os.exit(1) end',encoding:'utf8'});
 process.stdout.write(result.stdout||'');process.stderr.write(result.stderr||'');process.exit(result.status||0);

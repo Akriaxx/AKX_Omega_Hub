@@ -131,6 +131,7 @@ Modules\ZoneGate\Studio.lua
 Modules\ZoneGate\UI_Theme.lua
 Modules\ZoneGate\UI_Studio.lua
 Modules\ZoneGate\UI_Discovery.lua
+Modules\ZoneGate\UI_Zones.lua
 Modules\ZoneGate\UI_Panel.lua
 Modules\ZoneGate\UI_Map.lua
 Modules\ZoneGate\UI_Arcanum.lua

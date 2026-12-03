@@ -2,25 +2,49 @@
 --  Zone Gate — Panel principal
 --  /oche pour ouvrir
 --  Colonne gauche : Pays › Régions › Lieux. Un pays ne sert qu'à
---  ranger ; une région porte ses lieux et ses passages ; un lieu
---  porte son nom, sa bannière, ses effets et sa découverte.
---  Colonne droite : fiche du pays, de la région (lieux, passages,
---  bannière et découverte) ou du lieu sélectionné.
+--  ranger ; une région porte ses lieux, ses zones et ses passages ;
+--  un lieu porte son nom, sa zone, sa bannière, ses effets et sa
+--  découverte.
+--  Colonne droite : fiche du pays, de la région (lieux, carte, zones,
+--  passages, bannière) ou du lieu sélectionné.
+--
+--  Une ZONE est une étendue dessinée (on est dedans ou dehors), un
+--  PASSAGE une porte droite (on la traverse). Les deux vivent dans
+--  zone.subZones, séparées par leur forme — voir ZG:GetAreaList.
 -- ============================================================
 
 local ZG = ZoneGate
-local UI = ZG.EditorUI or OS2.UI
+local UI = ZG.EditorUI
 
 local function MyName() return UnitName("player") or "" end
 
 local PANEL_W  = 1000
 local PANEL_H  = 800
 local PAD      = 16
-local HEADER_H = 66
+-- L'en-tête ne porte que trois boutons : il respirait pour rien, au-dessus
+-- comme au-dessous, et c'est autant de moins pour la carte.
+local HEADER_H = 44
 local LIST_W   = 264
 local ROW_H    = 34
 local FORM_W   = PANEL_W - LIST_W - PAD * 2 - 24
-local PAGE_Y   = 150   -- haut des pages, sous l'en-tête et les onglets
+local PAGE_Y   = 140   -- haut des pages, sous l'en-tête et les onglets
+-- Tout ce qui se crée depuis l'arbre — les couleurs, les trois lettres du
+-- bout de ligne, et les gestes eux-mêmes — dans UNE table : Lua 5.1 n'accepte
+-- que 200 variables locales dans le corps d'un fichier, et ce panneau est à
+-- son plafond (il l'a dépassé le 1er novembre 2026, et plus rien ne se
+-- chargeait).
+--
+-- Les portes, partout en rouge : dans l'arbre comme sur la carte. Les
+-- bâtiments, en violet, pour la même raison.
+local CREER = {
+    porte = { 0.85, 0.45, 0.38 },
+    batiment = { 0.70, 0.52, 0.88 },
+}
+CREER.lettres = {
+    { lettre = "L", mot = "Nouveau lieu",     c = { 0.42, 0.80, 0.45 } },
+    { lettre = "P", mot = "Nouvelle porte",   c = CREER.porte },
+    { lettre = "B", mot = "Nouveau bâtiment", c = CREER.batiment },
+}
 local M        = 16    -- marge intérieure des fiches
 local FIELD_H  = 32
 
@@ -97,77 +121,107 @@ end
 
 -- ── Panel racine ─────────────────────────────────────────────────────────────
 
-local panel = CreateFrame("Frame", "ZoneGatePanel", UIParent, "BackdropTemplate")
+-- Une UI.Fenetre de LCM autour du panneau (UI.Habiller, UI/Crossings/Kit.lua) :
+-- cadre A'hell'Raz'kah, titre couronné, croix, place retenue, Échap.
+local panel = CreateFrame("Frame", "ZoneGatePanel", UIParent)
 panel:SetSize(PANEL_W, PANEL_H)
-panel:SetPoint("CENTER")
 panel:SetFrameStrata("HIGH")
-panel:SetMovable(true)
-panel:SetClampedToScreen(true)
-panel:EnableMouse(true)
-panel:RegisterForDrag("LeftButton")
-panel:SetScript("OnDragStart", panel.StartMoving)
-panel:SetScript("OnDragStop",  panel.StopMovingOrSizing)
+local fenetre = UI.Habiller(panel, "panneau", "Crossings")
+fenetre:SousTitre("Pays, régions, lieux, zones et passages")
 panel:Hide()
 
-local panelBg = panel:CreateTexture(nil, "BACKGROUND")
-panelBg:SetAllPoints()
-UI.ApplyWindowBackground(panelBg, 0.97)
+-- ── Taille de la fenêtre ────────────────────────────────────────────────
+-- La fenêtre s'agrandit À L'ÉCHELLE, pas en remettant son contenu en page :
+-- le panneau est posé en coordonnées absolues, et le reflux de cent widgets
+-- serait un autre chantier. On gagne donc de la lisibilité, pas de la place
+-- utile — pour la place, la carte a son propre zoom.
+-- L'écran reste le plafond : une fenêtre plus grande que lui serait perdue.
+-- Une seule table, comme partout ici : le corps du fichier frôle les 200
+-- variables locales de Lua 5.1, au-delà desquelles plus rien ne se charge.
+local taille = { MIN = 0.55, MAX = 2.0 }
 
-panel:SetBackdrop({
-    edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-    edgeSize = 16,
-    insets   = { left = 4, right = 4, top = 4, bottom = 4 },
-})
-panel:SetBackdropBorderColor(unpack(UI.colors.separator))
+function taille.Voulue()
+    return tonumber(ZoneGateCharDB and ZoneGateCharDB.panelScale) or 1
+end
 
 local function Fit()
-    panel:SetScale(math.min(1, (UIParent:GetWidth() - 32) / PANEL_W, (UIParent:GetHeight() - 32) / PANEL_H))
+    panel:SetScale(math.min(taille.Voulue(),
+        (UIParent:GetWidth() - 32) / PANEL_W, (UIParent:GetHeight() - 32) / PANEL_H))
 end
+
+function taille.Poser(echelle)
+    ZoneGateCharDB = ZoneGateCharDB or {}
+    ZoneGateCharDB.panelScale = math.max(taille.MIN, math.min(taille.MAX, echelle))
+    Fit()
+end
+panel.Redimensionner = taille.Poser
+
 panel:HookScript("OnShow", Fit)
 panel:RegisterEvent("DISPLAY_SIZE_CHANGED"); panel:SetScript("OnEvent", Fit)
 Fit()
 
+-- La poignée du coin, comme n'importe quelle fenêtre redimensionnable : on
+-- tire vers la droite pour agrandir. Elle vit sur le CADRE, pas sur le
+-- panneau, pour tomber dans le coin de la fenêtre habillée.
+taille.grip = CreateFrame("Button", nil, fenetre)
+taille.grip:SetSize(16, 16)
+taille.grip:SetPoint("BOTTOMRIGHT", fenetre, "BOTTOMRIGHT", -10, 10)
+taille.grip:SetFrameLevel(fenetre:GetFrameLevel() + 10)
+for i = 1, 3 do
+    local t = taille.grip:CreateTexture(nil, "OVERLAY")
+    t:SetSize(14 - (i - 1) * 4, 2)
+    t:SetRotation(math.pi / 4)
+    t:SetPoint("CENTER", taille.grip, "CENTER", (i - 1) * 3, -(i - 1) * 3)
+    t:SetColorTexture(0.57, 0.46, 0.28, 0.75)
+end
+taille.grip:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:AddLine("Taille de la fenêtre")
+    GameTooltip:AddLine("Tirez pour agrandir. Double-clic : taille d'origine.", 1, 1, 1, true)
+    GameTooltip:Show()
+end)
+taille.grip:SetScript("OnLeave", function() GameTooltip:Hide() end)
+taille.grip:RegisterForClicks("AnyUp")
+taille.grip:SetScript("OnDoubleClick", function() taille.Poser(1) end)
+taille.grip:SetScript("OnMouseDown", function(self)
+    local mx = GetCursorPosition()
+    local depart = taille.Voulue()
+    -- 700 pixels d'écran valent un facteur 1 : assez fin pour viser, assez
+    -- large pour doubler la fenêtre d'un seul geste.
+    self:SetScript("OnUpdate", function()
+        local x = GetCursorPosition()
+        taille.Poser(depart + (x - mx) / 700)
+    end)
+end)
+taille.grip:SetScript("OnMouseUp", function(self) self:SetScript("OnUpdate", nil) end)
+
 -- ── En-tête ──────────────────────────────────────────────────────────────────
+-- Le titre est dans la couronne de la fenêtre ; il ne reste ici que les
+-- boutons d'outils.
 
 local header = CreateFrame("Frame", nil, panel)
 header:SetPoint("TOPLEFT",  4, -4)
 header:SetPoint("TOPRIGHT", -4, -4)
 header:SetHeight(HEADER_H - 4)
 
-local headerBg = header:CreateTexture(nil, "BACKGROUND")
-headerBg:SetAllPoints()
-UI.ApplyWindowBackground(headerBg, 0.70)
-
-local headerAccent = header:CreateTexture(nil, "ARTWORK")
-headerAccent:SetWidth(3)
-headerAccent:SetPoint("TOPLEFT")
-headerAccent:SetPoint("BOTTOMLEFT")
-headerAccent:SetColorTexture(unpack(UI.colors.tabLine))
-
-local titleText = header:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-titleText:SetPoint("TOPLEFT", header, "TOPLEFT", 16, -10)
-titleText:SetText("Crossings")
-UI.ApplyTitle(titleText)
-Caption(header, "Pays, régions, lieux et passages", 16, 34, 400)
-
 local themesBtn = UI.CreatePanelButton(header, 174, 22, "Atelier des bannières")
-themesBtn:SetPoint("RIGHT", header, "RIGHT", -30, 0)
+themesBtn:SetPoint("RIGHT", header, "RIGHT", -12, 0)
 themesBtn:SetScript("OnClick", function()
     if ZoneGateThemePanel then ZoneGateThemePanel:Toggle() end
 end)
 
--- Panneau Connaissances : apprendre des noms par lots (aussi : /oche savoir).
+-- Panneau Connaissances : apprendre des noms par lots.
 local knowledgeBtn = UI.CreatePanelButton(header, 150, 22, "Connaissances")
 knowledgeBtn:SetScript("OnClick", function() ZG:ToggleKnowledge() end)
 
--- Interrupteur général des auras imposées (aussi : /oche auras).
+-- Interrupteur général des auras imposées.
 local auraToggleBtn = UI.CreatePanelButton(header, 174, 22, "")
 auraToggleBtn:SetPoint("RIGHT", themesBtn, "LEFT", -10, 0)
 auraToggleBtn:SetScript("OnClick", function() ZG:SetAurasEnabled(not ZG:AurasEnabled()) end)
 auraToggleBtn:SetScript("OnEnter", function(self)
     GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
     GameTooltip:AddLine("Auras des passages")
-    GameTooltip:AddLine("Coupées, aucun passage ne vous impose d'aura et celles déjà posées sont retirées. Réglage propre à ce personnage. Commande : /oche auras", 1, 1, 1, true)
+    GameTooltip:AddLine("Coupées, aucun passage ne vous impose d'aura et celles déjà posées sont retirées. Réglage propre à ce personnage.", 1, 1, 1, true)
     GameTooltip:Show()
 end)
 auraToggleBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -178,14 +232,6 @@ knowledgeBtn:SetPoint("RIGHT", auraToggleBtn, "LEFT", -10, 0)
 panel:HookScript("OnShow", function() panel:RefreshAuraToggle() end)
 panel:RefreshAuraToggle()
 
-UI.CreateCloseButton(panel, function() panel:Hide() end)
-
-local sep1 = panel:CreateTexture(nil, "ARTWORK")
-sep1:SetPoint("TOPLEFT",  4, -(HEADER_H - 2))
-sep1:SetPoint("TOPRIGHT", -4, -(HEADER_H - 2))
-sep1:SetHeight(1)
-UI.ApplySeparator(sep1)
-
 -- Au-dessus des caches de la minimap du tracé (voir UI_Radar.lua).
 local footer = CreateFrame("Frame", nil, panel)
 footer:SetAllPoints(); footer:SetFrameLevel(panel:GetFrameLevel() + 3)
@@ -193,6 +239,9 @@ Caption(footer, "Modifications enregistrées automatiquement", PAD, PANEL_H - 26
 
 function panel:Toggle()
     if self.traceWindow and self.traceWindow:IsShown() then self:ExitTrace(); return end
+    -- En nomade, la page Carte est sortie du panneau : on la rentre d'abord.
+    if self.ModeNomadePays and self.paysBoutons and self.paysBoutons.nomade:GetText()=="Rattacher" then self:ModeNomadePays(false);return end
+    if self.carteFenetre and self.carteFenetre:IsShown() then self:ModeNomade(false); return end
     if self:IsShown() then
         self:Hide()
     else
@@ -203,15 +252,17 @@ function panel:Toggle()
 end
 
 -- ── État de sélection ──────────────────────────────────────────────────────
--- mode : "country" | "zone" | "place" | nil
+-- mode : "continent" | "country" | "zone" | "place" | nil
 
-panel.mode       = nil
+panel.mode        = nil
+panel.continentId = nil
 panel.countryId  = nil
 panel.zoneId     = nil
 panel.placeId    = nil
 panel.passageId  = nil
-panel.zoneTab    = "places"
-panel.placeTab   = "banner"
+-- On ouvre sur ce qu'on vient voir : la carte d'une région, la zone d'un lieu.
+panel.zoneTab    = "carte"
+panel.placeTab   = "zone"
 
 -- Accordéon : pays et régions repliés par défaut, « Sans pays » ouvert.
 -- Mémorisé par personnage (ZoneGateCharDB.treeOpen[clé] = true / false).
@@ -236,7 +287,13 @@ end
 
 local function Select(mode, id, zoneId)
     panel.mode = mode
-    if mode == "country" then panel.countryId = id; SetOpen(id, true)
+    if mode == "continent" then panel.continentId = id; SetOpen(id, true)
+    elseif mode == "country" then
+        panel.countryId = id; SetOpen(id, true)
+        -- Le continent qui le contient s'ouvre aussi : sinon le pays choisi
+        -- reste caché dans un bloc replié.
+        local country = ZG:GetCountry(id)
+        if country and country.continentId then SetOpen(country.continentId, true) end
     elseif mode == "zone" then panel.zoneId = id; Reveal(id); SetOpen(id, true)
     elseif mode == "place" then panel.placeId = id; panel.zoneId = zoneId; Reveal(zoneId); SetOpen(zoneId, true) end
     panel:RefreshAll()
@@ -272,11 +329,13 @@ end)
 promptName:SetScript("OnEnterPressed", function() promptCreate:GetScript("OnClick")(promptCreate) end)
 promptName:SetScript("OnEscapePressed", function() prompt:Hide() end)
 
-function AskCreate(title, hint, onCreate)
+-- `propose` : un nom déjà écrit dans le champ, qu'on garde ou qu'on remplace.
+function AskCreate(title, hint, onCreate, propose)
     promptTitle:SetText(title)
     promptHint:SetText(hint or "")
     promptError:SetText("")
-    promptName:SetText("")
+    promptName:SetText(propose or "")
+    if propose and promptName.HighlightText then promptName:HighlightText() end
     prompt.onCreate = onCreate
     prompt:Show()
     if promptName.SetFocus then promptName:SetFocus() end
@@ -286,18 +345,46 @@ end
 
 -- ── Colonne gauche : Pays › Régions › Lieux ──────────────────────────────
 
-Label(panel, "PAYS, RÉGIONS ET LIEUX", PAD, HEADER_H + 14, LIST_W)
+Label(panel, "CONTINENTS, PAYS, RÉGIONS ET LIEUX", PAD, HEADER_H + 6, LIST_W)
 
-local addCountryBtn = Button(panel, "+ Pays", PAD, HEADER_H + 36, (LIST_W - 10) / 2)
-addCountryBtn:SetScript("OnClick", function()
-    AskCreate("Créer un nouveau pays ?", "Un pays sert à ranger vos régions.", function(name)
-        local country = ZG:CreateCountry(name)
-        if country then
+-- Un pays, éventuellement rangé dans un continent. Sur CREER plutôt qu'en
+-- local : ce fichier vit au plafond des 200 variables locales de Lua 5.1.
+function CREER.Pays(continentId)
+    local continent = ZG:GetContinent(continentId)
+    if continent and continent.creator ~= MyName() then continent = nil end
+    AskCreate("Créer un nouveau pays ?",
+        continent and ("Dans le continent « " .. (continent.name or "") .. " ».")
+            or "Un pays sert à ranger vos régions.",
+        function(name)
+            local country = ZG:CreateCountry(name, continent and continent.id or nil)
+            if country then
+                if panel.searchBox then panel.searchBox:SetText("") end
+                Select("country", country.id)
+            end
+        end)
+end
+
+-- Un continent range des pays. Il n'a pas de carte à lui : sa géographie est
+-- celle de ses pays, et chacun a déjà la sienne.
+function CREER.Continent()
+    AskCreate("Créer un nouveau continent ?", "Un continent sert à ranger vos pays.", function(name)
+        local continent = ZG:CreateContinent(name)
+        if continent then
             if panel.searchBox then panel.searchBox:SetText("") end
-            Select("country", country.id)
+            Select("continent", continent.id)
         end
     end)
-end)
+end
+
+-- Trois boutons, dans l'ordre de l'arbre : le continent range les pays, le
+-- pays range les régions. Un pays créé depuis ici tombe dans le continent
+-- ouvert, s'il y en a un.
+local addCountryBtn = Button(panel, "+ Continent", PAD, HEADER_H + 28, (LIST_W - 20) / 3)
+addCountryBtn:SetScript("OnClick", function() CREER.Continent() end)
+Button(panel, "+ Pays", PAD + (LIST_W + 10) / 3, HEADER_H + 28, (LIST_W - 20) / 3)
+    :SetScript("OnClick", function()
+        CREER.Pays(panel.mode == "continent" and panel.continentId or nil)
+    end)
 
 -- Nouvelle région : rangée dans le pays sélectionné (ou celui de la région).
 local function CurrentCountryId()
@@ -312,6 +399,8 @@ local function CreateRegion(countryId)
     AskCreate("Créer une nouvelle région ?", country and ("Dans le pays « " .. country.name .. " ».") or "Sans pays.", function(name)
         local zone = ZG:CreateZone(name, country and country.id or nil)
         if zone then
+            -- Une région toute neuve n'a rien à montrer sur sa carte : on
+            -- atterrit sur ses lieux, qui sont le geste suivant.
             panel.zoneTab = "places"
             if panel.searchBox then panel.searchBox:SetText("") end
             Select("zone", zone.id)
@@ -319,20 +408,71 @@ local function CreateRegion(countryId)
     end)
 end
 
-local function CreatePlaceIn(zoneId)
+-- parentPlaceId (facultatif) : le lieu — ou le bâtiment — qui le contient.
+-- Dans un bâtiment, un lieu est une PIÈCE : il hérite de sa tranche
+-- d'altitude, sans quoi il déborderait des murs en hauteur.
+function CREER.Lieu(zoneId, parentPlaceId)
     local zone = ZG:GetZone(zoneId)
     if not zone then return end
-    AskCreate("Créer un nouveau lieu ?", "Dans la région « " .. (zone.name or "") .. " ».", function(name)
-        local place = ZG:CreatePlace(zoneId, name)
-        if place then panel.placeTab = "banner"; Select("place", place.id, zoneId) end
-    end)
+    local parent = parentPlaceId and ZG:FindPlace(parentPlaceId)
+    local dansBatiment = parent and ZG:EstBatiment(parent)
+    AskCreate(dansBatiment and "Créer une nouvelle pièce ?" or "Créer un nouveau lieu ?",
+        (parent and ("Dans « " .. (parent.name or "") .. " ». ") or ("Dans la région « " .. (zone.name or "") .. " ». "))
+            .. (dansBatiment
+                and "Elle reprend la hauteur du bâtiment ; il ne restera qu'à en poser les sommets."
+                or "Sa zone est créée avec lui, sous son nom : il ne restera qu'à en poser les sommets."),
+        function(name)
+            local place
+            if dansBatiment then
+                -- Elle naît à l'étage qu'on regarde : poser une pièce au
+                -- deuxième pour la voir atterrir au rez n'aurait aucun sens.
+                place = ZG:CreateRoomPlace(parent.id, name,
+                    panel.placeId == parent.id and panel.batiNiveau or nil)
+            else
+                place = ZG:CreatePlace(zoneId, name)
+                if place and parentPlaceId then ZG:SetPlaceParent(place.id, parentPlaceId) end
+            end
+            -- On atterrit sur sa zone : c'est le geste suivant.
+            if place then panel.placeTab = "zone"; Select("place", place.id, zoneId) end
+        end)
 end
 
-local addZoneBtn = Button(panel, "+ Région", PAD + (LIST_W + 10) / 2, HEADER_H + 36, (LIST_W - 10) / 2)
+-- Un bâtiment est un lieu dont l'étendue se referme en hauteur : on dessine
+-- son sol, puis on dit de combien il monte et descend. Il contient ses
+-- pièces comme une région contient ses lieux.
+function CREER.Batiment(zoneId, parentPlaceId)
+    local zone = ZG:GetZone(zoneId)
+    if not zone then return end
+    local parent = parentPlaceId and ZG:FindPlace(parentPlaceId)
+    AskCreate("Créer un nouveau bâtiment ?",
+        (parent and ("Dans « " .. (parent.name or "") .. " ». ") or "")
+            .. "On dessine son sol, puis on dit de combien il descend et monte, en yards. Il ne s'étale pas sur la carte de la région : il s'y marque d'un point, et sa propre carte s'ouvre quand on y entre.",
+        function(name)
+            local place = ZG:CreateBuildingPlace(zoneId, parentPlaceId, name)
+            if place then panel.placeTab = "carte"; Select("place", place.id, zoneId) end
+        end)
+end
+
+-- Une porte est un lieu dont la géométrie est une porte droite. Elle se pose
+-- là où se tient le joueur, orientée selon son regard : rien à dessiner.
+function CREER.Porte(zoneId, parentPlaceId)
+    local zone = ZG:GetZone(zoneId)
+    if not zone then return end
+    local parent = parentPlaceId and ZG:FindPlace(parentPlaceId)
+    AskCreate("Poser une nouvelle porte ?",
+        (parent and ("Rangée sous « " .. (parent.name or "") .. " ». ") or "")
+            .. "Elle sera placée à votre position et orientée selon votre regard : on entre par le côté vert, on sort par le côté rouge.",
+        function(name)
+            local place = ZG:CreateDoorPlace(zoneId, parentPlaceId, name)
+            if place then panel.placeTab = "zone"; Select("place", place.id, zoneId) end
+        end)
+end
+
+local addZoneBtn = Button(panel, "+ Région", PAD + 2 * (LIST_W + 10) / 3, HEADER_H + 28, (LIST_W - 20) / 3)
 addZoneBtn:SetScript("OnClick", function() CreateRegion(CurrentCountryId()) end)
 
 local search = UI.CreateStyledEditBox(panel, LIST_W, FIELD_H, false)
-Place(search, panel, PAD, HEADER_H + 80)
+Place(search, panel, PAD, HEADER_H + 72)
 local searchHint = Caption(search, "Rechercher un pays, une région, un lieu", 10, 10, LIST_W - 20)
 search:SetScript("OnTextChanged", function(self)
     panel.searchText = (self:GetText() or ""):lower()
@@ -342,7 +482,7 @@ end)
 panel.searchBox = search
 
 local treeScroll = CreateFrame("ScrollFrame", nil, panel)
-treeScroll:SetPoint("TOPLEFT", panel, "TOPLEFT", PAD, -(HEADER_H + 128))
+treeScroll:SetPoint("TOPLEFT", panel, "TOPLEFT", PAD, -(HEADER_H + 118))
 treeScroll:SetPoint("BOTTOMLEFT", panel, "BOTTOMLEFT", PAD, 36)
 treeScroll:SetWidth(LIST_W)
 treeScroll:EnableMouseWheel(true)
@@ -367,6 +507,7 @@ listSep:SetWidth(1)
 UI.ApplySeparator(listSep, true)
 
 local treeRows = {}
+panel.treeRows = treeRows   -- le banc lit les lignes rendues
 local treeEmpty = treeContent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
 treeEmpty:SetPoint("TOPLEFT", 8, -8); treeEmpty:SetWidth(LIST_W - 16)
 treeEmpty:SetJustifyH("LEFT"); UI.ApplyMutedText(treeEmpty)
@@ -413,8 +554,10 @@ local function StopDrag()
 end
 
 -- Apparence de chaque catégorie : hauteur, fond, liseré gauche, texte.
--- Pays : bronze doré ; Sans pays : gris ; région : bleu acier ; lieu : vert.
+-- Continent : améthyste ; Pays : bronze doré ; Sans pays : gris ; région :
+-- bleu acier ; lieu : vert.
 local TREE_STYLE = {
+    continent = { h = 40, bg = { 0.072, 0.055, 0.082, 0.95 }, accent = { 0.66, 0.52, 0.82 }, text = { 0.85, 0.75, 0.96 } },
     country = { h = 38, bg = { 0.110, 0.085, 0.040, 0.95 }, accent = { 0.86, 0.68, 0.30 }, text = { 0.95, 0.80, 0.46 } },
     loose   = { h = 34, bg = { 0.070, 0.070, 0.080, 0.95 }, accent = { 0.48, 0.48, 0.52 }, text = { 0.72, 0.72, 0.75 } },
     zone    = { h = 34, bg = { 0.035, 0.075, 0.105, 0.95 }, accent = { 0.40, 0.64, 0.84 }, text = { 0.82, 0.90, 0.97 } },
@@ -494,6 +637,32 @@ local function TreeRow(index)
     row.addBtn = UI.CreateAddButton(row, nil)
     row.addBtn:SetPoint("RIGHT", row, "RIGHT", -8, 0)
 
+    -- Trois lettres au bout de la ligne : L un lieu, P une porte, B un
+    -- bâtiment. Elles remplacent les lignes « + Nouveau lieu » et « + Porte »
+    -- qui se répétaient sous chaque lieu et mangeaient la colonne entière.
+    row.creer = {}
+    for i, def in ipairs(CREER.lettres) do
+        local b = CreateFrame("Button", nil, row)
+        b:SetSize(17, 17)
+        UI.Surface(b)
+        local chaud = b:CreateTexture(nil, "HIGHLIGHT")
+        chaud:SetAllPoints()
+        chaud:SetColorTexture(def.c[1], def.c[2], def.c[3], 0.22)
+        b.sign = b:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        b.sign:SetPoint("CENTER", 0, 0)
+        b.sign:SetText(def.lettre)
+        b.sign:SetTextColor(def.c[1], def.c[2], def.c[3])
+        b:SetPoint("RIGHT", row, "RIGHT", -8 - (#CREER.lettres - i) * 20, 0)
+        b:SetScript("OnEnter", function(self)
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(self.mot or def.mot, 1, 1, 1)
+            GameTooltip:Show()
+        end)
+        b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        b:SetScript("OnClick", function(self) if self.faire then self.faire() end end)
+        row.creer[i] = b
+    end
+
     treeRows[index] = row
     return row
 end
@@ -527,6 +696,30 @@ local function StyleRow(row, kind, inset, ruled)
     row.label:SetTextColor(unpack(style.text))
 end
 
+-- Les trois lettres au bout d'une ligne. `place` nil : c'est la région qui
+-- reçoit. Dans un bâtiment, un lieu s'appelle une pièce — c'est le même
+-- geste, et le même bouton.
+function CREER.Lettres(row, zoneId, place, estBatiment)
+    local sous = place and place.id or nil
+    local mots
+    if estBatiment then
+        mots = { "Nouvelle pièce", "Nouvelle porte dans ce bâtiment", "Nouveau bâtiment dedans" }
+    elseif place then
+        mots = { "Nouveau lieu dedans", "Nouvelle porte dedans", "Nouveau bâtiment dedans" }
+    else
+        mots = { "Nouveau lieu", "Nouvelle porte", "Nouveau bâtiment" }
+    end
+    local faire = {
+        function() CREER.Lieu(zoneId, sous) end,
+        function() CREER.Porte(zoneId, sous) end,
+        function() CREER.Batiment(zoneId, sous) end,
+    }
+    for i, b in ipairs(row.creer) do
+        b.mot, b.faire = mots[i], faire[i]
+        b:Show()
+    end
+end
+
 local function Matches(text, query)
     return query == "" or ((text or ""):lower():find(query, 1, true) ~= nil)
 end
@@ -545,16 +738,39 @@ local function BuildTree(query)
         if not zoneMatched and #places == 0 then return end
         local own = zone.creator == MyName()
         local open = searching or IsOpen(zone.id)
-        -- Une région à moi se déplie toujours : elle porte au moins « + Nouveau lieu ».
+        -- Une région vide ne se déplie plus sur rien : ses lignes de création
+        -- ont laissé la place aux trois lettres de sa propre ligne.
         entries[#entries + 1] = { kind = "zone", zone = zone, depth = depth, key = zone.id, open = open,
-            parent = #places > 0 or own, count = #ZG:GetPlaceList(zone.id) }
+            parent = #places > 0, count = #ZG:GetLieuList(zone.id) }
         if not open then return end
+        -- Lieux et portes se rangent SOUS celui qui les contient, décalés d'un
+        -- cran, aussi profond qu'on veut : un village dans une forêt, sa
+        -- crypte sous son mausolée. Chaque lieu porte son « + Porte ».
+        local enfants, visibles = {}, {}
+        for _, place in ipairs(places) do visibles[place.id] = true end
         for _, place in ipairs(places) do
-            entries[#entries + 1] = { kind = "place", zone = zone, place = place, depth = depth + 1 }
+            -- Un parent hors de la liste (filtré par la recherche, ou
+            -- supprimé) ne doit pas faire disparaître son enfant : il remonte.
+            local sous = place.parent
+            if sous and not visibles[sous] then sous = nil end
+            enfants[sous or ""] = enfants[sous or ""] or {}
+            table.insert(enfants[sous or ""], place)
         end
-        if own and not searching then
-            entries[#entries + 1] = { kind = "create", what = "place", zone = zone, depth = depth + 1 }
+
+        -- Profondeur bornée : une boucle de rangement est refusée à l'écriture
+        -- (ZG:SetPlaceParent), mais un état reçu d'ailleurs pourrait en
+        -- porter une, et l'arbre ne doit pas tourner en rond.
+        local function poser(parentId, niveau)
+            if niveau > depth + 8 then return end
+            for _, place in ipairs(enfants[parentId or ""] or {}) do
+                entries[#entries + 1] = { kind = "place", zone = zone, place = place, depth = niveau }
+                -- Plus de lignes « + Nouveau lieu » / « + Porte » sous chaque
+                -- lieu : les trois lettres au bout de la ligne font le même
+                -- travail sans répéter deux rangées par niveau.
+                if not place.porte then poser(place.id, niveau + 1) end
+            end
         end
+        poser(nil, depth + 1)
     end
 
     local countries = ZG:GetCountryList()
@@ -568,21 +784,50 @@ local function BuildTree(query)
         end
     end
 
-    for _, country in ipairs(countries) do
+    -- Un pays et ce qu'il contient, à la profondeur voulue : au ras de
+    -- l'arbre quand il n'a pas de continent, d'un cran plus bas quand il en a
+    -- un. Rien ne change pour qui ne se sert pas des continents.
+    local function addCountry(country, depth)
         local matched = Matches(country.name, query)
         local start = #entries + 1
         local zones = byCountry[country.id] or {}
         local own = country.creator == MyName()
         local open = searching or IsOpen(country.id)
-        entries[start] = { kind = "country", country = country, depth = 0, key = country.id, open = open,
+        entries[start] = { kind = "country", country = country, depth = depth, key = country.id, open = open,
             parent = #zones > 0 or own, count = #zones }
         if open then
-            for _, zone in ipairs(zones) do addZone(zone, 1, matched and searching) end
+            for _, zone in ipairs(zones) do addZone(zone, depth + 1, matched and searching) end
             if own and not searching then
-                entries[#entries + 1] = { kind = "create", what = "zone", countryId = country.id, depth = 1 }
+                entries[#entries + 1] = { kind = "create", what = "zone", countryId = country.id, depth = depth + 1 }
             end
         end
         if not matched and #entries == start then entries[start] = nil end
+    end
+
+    -- Les continents d'abord, chacun avec ses pays ; puis tout pays qui n'a
+    -- pas trouvé place sous l'un d'eux — sans continent, ou sous un continent
+    -- disparu — là où les pays ont toujours été.
+    local range = {}
+    for _, continent in ipairs(ZG:GetContinentList()) do
+        local pays = ZG:GetCountryList(continent.id)
+        local matched = Matches(continent.name, query)
+        local start = #entries + 1
+        local own = continent.creator == MyName()
+        local open = searching or IsOpen(continent.id)
+        entries[start] = { kind = "continent", continent = continent, depth = 0, key = continent.id,
+            open = open, parent = #pays > 0 or own, count = #pays }
+        for _, country in ipairs(pays) do range[country.id] = true end
+        if open then
+            for _, country in ipairs(pays) do addCountry(country, 1) end
+            if own and not searching then
+                entries[#entries + 1] = { kind = "create", what = "pays", continentId = continent.id, depth = 1 }
+            end
+        end
+        if not matched and #entries == start then entries[start] = nil end
+    end
+
+    for _, country in ipairs(countries) do
+        if not range[country.id] then addCountry(country, 0) end
     end
 
     -- Pendant un glisser-déposer, « Sans pays » reste visible comme cible.
@@ -624,7 +869,9 @@ function panel:RefreshTree()
         local previous = entries[i - 1]
 
         -- Respiration entre deux blocs, filet entre deux éléments identiques.
-        if (entry.kind == "country" or entry.kind == "loose") and i > 1 then y = y + TREE_GAP end
+        if (entry.kind == "continent" or entry.kind == "country" or entry.kind == "loose") and i > 1 then
+            y = y + TREE_GAP
+        end
         local group = entry.zone and (entry.zone.countryId or "loose")
         local ruled = (entry.kind == "zone" and zonesSeen[group])
             or (entry.kind == "place" and previous and previous.kind == "place")
@@ -649,12 +896,29 @@ function panel:RefreshTree()
         row.addBtn:Hide()
         row.leftClick, row.context = nil, nil
         row.dragZone, row.dropCountry = nil, nil
-        -- En toutes lettres : « 2 régions », « 1 lieu ».
+        for _, b in ipairs(row.creer) do b:Hide(); b.faire, b.mot = nil, nil end
+        -- En toutes lettres : « 2 pays », « 2 régions », « 1 lieu ».
         local n = entry.count or 0
-        local noun = entry.kind == "zone" and (n > 1 and "lieux" or "lieu") or (n > 1 and "régions" or "région")
+        local noun = entry.kind == "continent" and "pays"
+            or entry.kind == "zone" and (n > 1 and "lieux" or "lieu")
+            or (n > 1 and "régions" or "région")
         row.count:SetText(n > 0 and (n .. " " .. noun) or "")
 
-        if entry.kind == "country" then
+        if entry.kind == "continent" then
+            local continent = entry.continent
+            local own = continent.creator == MyName()
+            row.label:SetText(string.upper(continent.name or "") .. (own and "" or "  |cff888888(" .. continent.creator .. ")|r"))
+            row.sel:SetShown(panel.mode == "continent" and panel.continentId == continent.id)
+            row.leftClick = function() Select("continent", continent.id) end
+            if own then
+                row.context = {
+                    { text = continent.name, title = true },
+                    { text = "Ouvrir", func = row.leftClick },
+                    { text = "Nouveau pays ici", func = function() CREER.Pays(continent.id) end },
+                    { text = "Supprimer le continent…", func = function() panel:DeleteContinent(continent.id) end },
+                }
+            end
+        elseif entry.kind == "country" then
             local country = entry.country
             local own = country.creator == MyName()
             row.label:SetText(string.upper(country.name or "") .. (own and "" or "  |cff888888(" .. country.creator .. ")|r"))
@@ -683,43 +947,67 @@ function panel:RefreshTree()
             row.leftClick = function() Select("zone", zone.id) end
             row.dragZone = own and zone.id or nil
             row.dropCountry = ZoneDropCountry(zone)
+            if own and query == "" then
+                CREER.Lettres(row, zone.id, nil, nil)
+            end
             if own then
                 row.context = {
                     { text = zone.name, title = true },
                     { text = "Ouvrir", func = row.leftClick },
-                    { text = "Nouveau lieu ici", func = function() CreatePlaceIn(zone.id) end },
+                    { text = "Nouveau lieu ici", func = function() CREER.Lieu(zone.id) end },
                     { text = "Supprimer la région…", func = function() panel:DeleteRegion(zone.id) end },
                 }
             end
         elseif entry.kind == "create" then
             row.sel:Hide()
-            if entry.what == "zone" then
+            if entry.what == "pays" then
+                row.label:SetText("|cffd9b84d+  Nouveau pays|r")
+                row.leftClick = function() CREER.Pays(entry.continentId) end
+            elseif entry.what == "zone" then
                 row.label:SetText("+  Nouvelle région")
                 row.leftClick = function() CreateRegion(entry.countryId) end
+            elseif entry.what == "porte" then
+                row.label:SetText("|cffd98b7a+  Porte|r")
+                row.leftClick = function()
+                    CREER.Porte(entry.zone.id, entry.parentPlace and entry.parentPlace.id or nil)
+                end
             else
                 row.label:SetText("+  Nouveau lieu")
-                row.leftClick = function() CreatePlaceIn(entry.zone.id) end
+                row.leftClick = function() CREER.Lieu(entry.zone.id) end
             end
         else
             local place, zone = entry.place, entry.zone
             local text = PlaceTitle(place, zone)
             if ZG:IsInPlace(place.id) then text = text .. "  |cff66e673(vous y êtes)|r" end
             row.label:SetText(text)
+            -- Une porte se reconnaît à sa couleur, ici comme sur la carte :
+            -- elle ne se règle pas du tout comme un lieu.
+            if place.porte then row.label:SetTextColor(unpack(CREER.porte))
+            elseif place.batiment then row.label:SetTextColor(unpack(CREER.batiment)) end
             if not PlaceKnown(place, zone) then row.label:SetTextColor(0.55, 0.55, 0.57) end
             row.sel:SetShown(panel.mode == "place" and panel.placeId == place.id)
             row.leftClick = function() Select("place", place.id, zone.id) end
             row.dropCountry = ZoneDropCountry(zone)
+            -- Une porte ne contient rien : pas de lettres au bout de sa ligne.
+            if zone.creator == MyName() and query == "" and not place.porte then
+                CREER.Lettres(row, zone.id, place, ZG:EstBatiment(place))
+            end
             if zone.creator == MyName() then
                 row.context = {
                     { text = place.name, title = true },
                     { text = "Ouvrir", func = row.leftClick },
-                    { text = "Supprimer le lieu…", func = function() panel:DeletePlace(place.id) end },
+                    { text = place.porte and "Supprimer la porte…"
+                        or (place.batiment and "Supprimer le bâtiment…" or "Supprimer le lieu…"),
+                      func = function() panel:DeletePlace(place.id) end },
                 }
             end
         end
 
         row.count:ClearAllPoints()
-        row.count:SetPoint("RIGHT", row, "RIGHT", row.addBtn:IsShown() and -32 or -10, 0)
+        local marge = -10
+        if row.creer[1]:IsShown() then marge = -8 - #CREER.lettres * 20 - 4
+        elseif row.addBtn:IsShown() then marge = -32 end
+        row.count:SetPoint("RIGHT", row, "RIGHT", marge, 0)
         row.label:ClearAllPoints()
         row.label:SetPoint("LEFT", row, "LEFT", textX, 0)
         row.label:SetPoint("RIGHT", row.count, "LEFT", -8, 0)
@@ -728,7 +1016,8 @@ function panel:RefreshTree()
     for i = #entries + 1, #treeRows do treeRows[i]:Hide() end
     treeContent:SetHeight(math.max(1, y))
     local empty = #ZG:GetZoneList() == 0 and #ZG:GetCountryList() == 0
-    treeEmpty:SetText(empty and "Rien pour l'instant.\nCréez un pays ou une région ci-dessus." or "Aucun résultat.")
+        and #ZG:GetContinentList() == 0
+    treeEmpty:SetText(empty and "Rien pour l'instant.\nCréez un continent, un pays ou une région ci-dessus." or "Aucun résultat.")
     treeEmpty:SetShown(#entries == 0)
     treeScroll:SetVerticalScroll(math.min(treeScroll:GetVerticalScroll(), math.max(0, y - treeScroll:GetHeight())))
 end
@@ -748,20 +1037,36 @@ end
 
 -- ── Onglets ──────────────────────────────────────────────────────────────
 
+-- Un onglet peut se cacher : `tabs[clé].cache = true`, et les autres se
+-- repartagent la largeur sans laisser de trou. C'est ce qui permet à un
+-- bâtiment d'avoir sa Carte — celle de ses pièces — là où un lieu ordinaire
+-- n'en a pas besoin, sans rétrécir les onglets de tout le monde.
 local function Tabs(parent, entries, getter, setter)
-    local tabs, pages = {}, {}
-    local w = (FORM_W - 2 * M - (#entries - 1) * 10) / #entries
+    local tabs, pages, ordre = {}, {}, {}
     for i, entry in ipairs(entries) do
         local key = entry[1]
         local page = CreateFrame("Frame", nil, parent)
         Place(page, parent, 0, PAGE_Y, FORM_W, PANEL_H - HEADER_H - 42 - PAGE_Y)
         pages[key] = page
-        local tab = Button(parent, entry[2], M + (i - 1) * (w + 10), 100, w)
+        local tab = Button(parent, entry[2], M, 100, 10)
         tab:SetScript("OnClick", function() setter(key); panel:RefreshForm() end)
         tabs[key] = tab
+        ordre[i] = key
     end
     local function show()
         local current = getter()
+        local visibles = {}
+        for _, key in ipairs(ordre) do
+            if not tabs[key].cache then visibles[#visibles + 1] = key end
+        end
+        local w = (FORM_W - 2 * M - (#visibles - 1) * 10) / math.max(1, #visibles)
+        for i, key in ipairs(visibles) do
+            Place(tabs[key], parent, M + (i - 1) * (w + 10), 100, w)
+            tabs[key]:Show()
+        end
+        for _, key in ipairs(ordre) do
+            if tabs[key].cache then tabs[key]:Hide() end
+        end
         for key, page in pairs(pages) do
             page:SetShown(key == current)
             if tabs[key].accent then tabs[key].accent:SetShown(key == current) end
@@ -773,13 +1078,14 @@ end
 -- ── Colonne droite ──────────────────────────────────────────────────────────
 
 local form = CreateFrame("Frame", nil, panel)
-form:SetPoint("TOPLEFT",     panel, "TOPLEFT",     PAD + LIST_W + 24, -(HEADER_H + 14))
+form:SetPoint("TOPLEFT",     panel, "TOPLEFT",     PAD + LIST_W + 24, -(HEADER_H + 6))
 form:SetPoint("BOTTOMRIGHT", panel, "BOTTOMRIGHT", -PAD, 36)
 
-local placeholder = Caption(form, "VOS PASSAGES ENTRE LIEUX\n\n" ..
+local placeholder = Caption(form, "VOS LIEUX, LEURS ZONES ET LEURS PASSAGES\n\n" ..
     "1. Créez un pays pour ranger vos régions (facultatif), puis une région.\n\n" ..
     "2. Dans la région, créez ses lieux : leur nom, leur bannière et leurs effets.\n\n" ..
-    "3. Placez-vous en jeu et posez un passage : choisissez le lieu atteint en entrant et, si vous voulez, celui atteint en sortant.",
+    "3. Dessinez la zone d'un lieu : son contour, sommet par sommet, en vous déplaçant en jeu. L'onglet Carte de la région les montre toutes et sert à les coller entre elles.\n\n" ..
+    "4. Un passage, lui, est une porte : un point, une largeur, le lieu atteint en entrant et celui atteint en sortant.",
     16, 24, FORM_W - 32)
 
 -- Confirmation des suppressions : un second clic explicite.
@@ -805,12 +1111,29 @@ function panel:DeleteCountry(id)
     end)
 end
 
+function panel:DeleteContinent(id)
+    local n = #ZG:GetCountryList(id)
+    Confirm(string.format("Supprimer ce continent ? Ses %d pays %s conservé%s, sans continent.",
+        n, n > 1 and "sont" or "est", n > 1 and "s" or ""), function()
+        ZG:RemoveContinent(id)
+        if panel.mode == "continent" and panel.continentId == id then panel.mode = nil end
+        panel:RefreshAll()
+    end)
+end
+
 function panel:DeletePlace(id)
-    Confirm("Supprimer ce lieu ? Les passages qui y menaient ne mèneront plus nulle part.", function()
+    -- Dire ce qui part avec lui : un tracé est du travail, et le chiffre est
+    -- la seule chose qui distingue « supprimer un lieu vide » de « jeter deux
+    -- heures de relevé ».
+    local zones, sommets = ZG:PlaceEmporterait(id)
+    local avec = zones > 0
+        and string.format(" Ses %d zone(s) et leurs %d sommet(s) partent avec lui.", zones, sommets)
+        or " Il n'a aucune zone à lui."
+    Confirm("Supprimer ce lieu ?" .. avec .. " Les passages qui y menaient ne mèneront plus nulle part.", function()
         local _, zone = ZG:FindPlace(id)
         ZG:RemovePlace(id)
         if panel.mode == "place" and panel.placeId == id then
-            panel.mode = zone and "zone" or nil; panel.zoneTab = "places"
+            panel.mode = zone and "zone" or nil; panel.zoneTab = "carte"
         end
         panel:RefreshAll()
     end)
@@ -905,7 +1228,7 @@ function panel:DeleteRegion(zoneId)
     local places = ZG:GetPlaceList(zoneId)
     local passages = #ZG:GetPassageList(zoneId)
     if #places == 0 then
-        Confirm(string.format("Supprimer la région « %s » et ses %d passage(s) ?", zone.name or "", passages), function()
+        Confirm(string.format("Supprimer la région « %s », ses %d zone(s) et passage(s) ?", zone.name or "", passages), function()
             ZG:RemoveZone(zoneId)
             if panel.zoneId == zoneId then panel.mode = nil end
             panel:RefreshAll()
@@ -914,7 +1237,7 @@ function panel:DeleteRegion(zoneId)
     end
     reassign.zoneId, reassign.places, reassign.targets, reassign.offset = zoneId, places, {}, 0
     reassignTitle:SetText("Supprimer la région « " .. (zone.name or "") .. " »")
-    reassignHint:SetText(string.format("Ses %d passage(s) seront supprimés. Choisissez où ranger chaque lieu, ou ne pas le garder, puis « Exécuter ».", passages))
+    reassignHint:SetText(string.format("Ses %d zone(s) et passage(s) seront supprimés. Choisissez où ranger chaque lieu, ou ne pas le garder, puis « Exécuter ».", passages))
     reassignAll.items = function() return TargetItems(zoneId) end
     reassignAll:SetText("Choisir pour tous les lieux…")
     reassign:Render()
@@ -934,6 +1257,199 @@ local function EditTheme(themeId)
     if themeId then ZoneGateThemePanel:EditTheme(themeId) else ZoneGateThemePanel:Toggle() end
 end
 
+-- ── Les gestes d'une carte ──────────────────────────────────────────────────
+-- Souder deux sommets, les séparer, revenir en arrière : les mêmes gestes sur
+-- la carte d'une région — où ils collent deux zones — et sur celle d'un pays,
+-- où ils collent deux RÉGIONS. Un seul jeu de boutons posé deux fois, plutôt
+-- que deux copies qui finiraient par diverger.
+--
+-- Tout tient dans UNE table : Lua 5.1 n'accepte que 200 variables locales dans
+-- le corps d'un fichier, et ce panneau en frôle le plafond.
+local Gestes = {}
+
+-- c : la table de la carte (c.map, c.hint, c.repos, c.etranger). Les boutons
+-- s'y rangent. y : la ligne du premier rang, le second 40 plus bas.
+function Gestes.Poser(c, page, y)
+    c.fit = Button(page, "Vue d'ensemble", M, y, 160)
+    c.fit:SetScript("OnClick", function() c.map:Fit(); c.map:Draw() end)
+    c.weld = Button(page, "Les confondre comme une frontière", M + 168, y, 282)
+    c.unweld = Button(page, "Séparer", M + 458, y, 120)
+    c.clear = Button(page, "Désélectionner", M, y + 40, 160)
+    c.clear:SetScript("OnClick", function() c.map:Deselectionner() end)
+    -- Un sommet lâché au mauvais endroit ne se remet pas à la main : il
+    -- faudrait retrouver ses coordonnées au yard près.
+    c.undo = Button(page, "Annuler le dernier changement", M + 168, y + 40, 282)
+    c.undo:SetScript("OnClick", function()
+        local quoi = c.map:Annuler()
+        panel:RefreshAll()
+        if quoi then c.hint:SetText("|cff66e673Annulé : " .. quoi .. ".|r") end
+    end)
+
+    c.weld:SetScript("OnClick", function()
+        local a, b = c.map:Cotes()
+        if not a or not b then return end
+        -- Avant de souder : où étaient les sommets, et à quoi ils tenaient.
+        local avant = c.map:Instantane(c.map.sel)
+        local couples = ZG:WeldSeam(a.id, a.index, b.id, b.index)
+        if not couples then
+            c.hint:SetText("|cffe6c94dImpossible : il faut autant de sommets de chaque côté, les deux contours sur la même carte du jeu, et tous deux de votre main.|r")
+            return
+        end
+        local subA, subB = ZG:FindSubZone(a.id), ZG:FindSubZone(b.id)
+        c.hint:SetText(string.format("|cff66e673%d sommet(s) de « %s » rejoignent « %s ». Déplacer l'un déplacera l'autre.|r",
+            #couples, subB and subB.name or "?", subA and subA.name or "?"))
+        c.map:Empiler(avant, "la frontière posée")
+        c.map:Oublier()
+        panel:RefreshAll()
+    end)
+
+    c.unweld:SetScript("OnClick", function()
+        local avant = c.map:Instantane(c.map.sel)
+        local defaits = 0
+        for _, s in ipairs(c.map.sel) do
+            if ZG:UnweldPoint(s.subId, s.index) then defaits = defaits + 1 end
+        end
+        if defaits > 0 then c.map:Empiler(avant, "la séparation des sommets") end
+        c.hint:SetText(defaits > 0
+            and string.format("%d sommet(s) ne se confondent plus.", defaits)
+            or "Aucun des sommets choisis n'était soudé.")
+        c.map:Oublier()
+        panel:RefreshAll()
+    end)
+end
+
+-- Ce que les boutons disent de la sélection : d'abord ce qu'il reste à faire
+-- pour souder, puis ce qu'on peut faire de ce qui est choisi.
+function Gestes.Dire(c, own)
+    if not c.weld then return end
+    local a, b, cotes = c.map:Cotes()
+    local soudes = 0
+    for _, s in ipairs(c.map.sel) do
+        local sub = ZG:FindSubZone(s.subId)
+        local point = sub and sub.points and sub.points[s.index]
+        if point and point.weld then soudes = soudes + 1 end
+    end
+    local pret = own and a ~= nil and b ~= nil and #a.index == #b.index
+
+    c.weld:SetEnabled(pret and true or false)
+    c.unweld:SetEnabled(own and soudes > 0)
+    c.clear:SetEnabled(#c.map.sel > 0)
+    local annulable = own and c.map:Annulable() or nil
+    c.undo:SetEnabled(annulable ~= nil)
+    c.undo:SetText(annulable and ("Annuler : " .. annulable) or "Annuler le dernier changement")
+    c.weld:SetText(pret
+        and string.format("Les confondre comme une frontière (%d)", #a.index)
+        or "Les confondre comme une frontière")
+
+    if not own then
+        c.hint:SetText(c.etranger or "")
+    elseif #c.map.sel == 0 then
+        c.hint:SetText(c.repos or "")
+    elseif cotes == 1 then
+        c.hint:SetText(string.format("%d sommet(s) d'un seul contour. Choisissez-en autant sur le contour voisin.", #c.map.sel))
+    elseif cotes and cotes > 2 then
+        c.hint:SetText("|cffe6c94dTrois contours ou plus : une frontière se pose entre deux à la fois.|r")
+    elseif not pret then
+        c.hint:SetText(string.format("|cffe6c94d%d sommet(s) d'un côté, %d de l'autre : il en faut autant des deux.|r", #a.index, #b.index))
+    else
+        local subA, subB = ZG:FindSubZone(a.id), ZG:FindSubZone(b.id)
+        c.hint:SetText(string.format("Prêt : %d sommet(s) de « %s » rejoindront « %s » (la première désignée fait foi).",
+            #b.index, subB and subB.name or "?", subA and subA.name or "?"))
+    end
+end
+
+-- ── Fiche Continent ─────────────────────────────────────────────────────────
+-- Un continent range des PAYS comme un pays range des régions : un nom, la
+-- liste de ce qu'il contient, et rien d'autre. Pas de carte à lui — sa
+-- géographie, c'est celle de ses pays, et chacun a déjà la sienne.
+--
+-- Rangé sur `panel` plutôt qu'en locaux : ce fichier vit au plafond des 200
+-- variables locales de Lua 5.1, au-delà duquel il ne se charge plus du tout.
+panel.cont = {}
+panel.cont.form = CreateFrame("Frame", nil, form)
+panel.cont.form:SetAllPoints()
+Label(panel.cont.form, "CONTINENT", M, 4, FORM_W - 2 * M)
+panel.cont.nom = EditBox(panel.cont.form, M, 24, FORM_W - 2 * M)
+panel.cont.nom:SetScript("OnTextChanged", function(self)
+    if panel.suppressEvents or panel.mode ~= "continent" then return end
+    ZG:RenameContinent(panel.continentId, self:GetText())
+    panel:RefreshTree()
+end)
+panel.cont.mot = Caption(panel.cont.form, "", M + 2, 74, FORM_W - 2 * M)
+panel.cont.mot:SetHeight(40); panel.cont.mot:SetJustifyV("TOP")
+panel.cont.ajouter = Button(panel.cont.form, "+ Nouveau pays dans ce continent", M, 140, 300)
+panel.cont.ajouter:SetScript("OnClick", function() CREER.Pays(panel.continentId) end)
+panel.cont.jeter = DangerButton(panel.cont.form, "Supprimer le continent", 220)
+panel.cont.jeter:SetScript("OnClick", function() panel:DeleteContinent(panel.continentId) end)
+panel.cont.jeter:ClearAllPoints()
+Place(panel.cont.jeter, panel.cont.form, FORM_W - M - 220, 140)
+panel.cont.liste = Caption(panel.cont.form, "", M + 2, 190, FORM_W - 2 * M)
+panel.cont.liste:SetHeight(260); panel.cont.liste:SetJustifyV("TOP")
+
+-- L'univers qui range ce continent (un seul des miens à la fois).
+panel.cont.nom:ClearAllPoints(); Place(panel.cont.nom, panel.cont.form, M, 24, FORM_W - 2 * M - 268)
+Label(panel.cont.form, "Univers", FORM_W - M - 252, 4, 252)
+panel.cont.univers = Dropdown(panel.cont.form, FORM_W - M - 252, 24, 252)
+panel.cont.univers.items = function()
+    local items = { { text = "(Aucun univers)", value = "" } }
+    for _, u in ipairs(ZG:GetUniversList()) do
+        if u.creator == MyName() then items[#items + 1] = { text = u.name, value = u.id } end
+    end
+    items[#items + 1] = { text = "+ Nouvel univers…", value = "+" }
+    local actuel = ZG:GetUnivers(ZG:UniversDe(panel.continentId))
+    if actuel and actuel.creator == MyName() then
+        items[#items + 1] = { text = "Supprimer « " .. actuel.name .. " »…", value = "-" }
+    end
+    return items
+end
+panel.cont.univers.onSelect = function(value)
+    local id = panel.continentId
+    if value == "+" then
+        AskCreate("Créer un nouvel univers ?", "Un univers réunit plusieurs continents.", function(name)
+            local u = ZG:CreateUnivers(name)
+            if u then ZG:SetContinentUnivers(id, u.id); panel:RefreshAll() end
+            return u
+        end)
+    elseif value == "-" then
+        local u = ZG:GetUnivers(ZG:UniversDe(id))
+        if u then
+            Confirm("Supprimer cet univers ? Ses continents sont conservés.", function()
+                ZG:RemoveUnivers(u.id); panel:RefreshAll()
+            end)
+        end
+    else
+        ZG:SetContinentUnivers(id, value ~= "" and value or nil); panel:RefreshAll()
+    end
+end
+
+function panel:RefreshContinentForm()
+    local univers = ZG:GetUnivers(ZG:UniversDe(panel.continentId))
+    panel.cont.univers:SetText(univers and univers.name or "(Aucun univers)")
+    local continent = ZG:GetContinent(panel.continentId)
+    if not continent then return end
+    local own = continent.creator == MyName()
+    panel.suppressEvents = true
+    panel.cont.nom:SetText(continent.name or "")
+    panel.suppressEvents = false
+    panel.cont.nom:SetEnabled(own)
+    local pays = ZG:GetCountryList(continent.id)
+    local regions = 0
+    local noms = {}
+    for _, country in ipairs(pays) do
+        local n = #ZG:GetCountryZones(country.id)
+        regions = regions + n
+        noms[#noms + 1] = string.format("|cffe6c94d%s|r  ·  %d %s",
+            country.name or "", n, n > 1 and "régions" or "région")
+    end
+    panel.cont.mot:SetText(string.format("%d pays, %d région(s) en tout.%s",
+        #pays, regions,
+        own and "" or ("  |cff888888Continent de " .. continent.creator .. " : il se regarde, il ne se modifie pas.|r")))
+    panel.cont.liste:SetText(#noms > 0 and table.concat(noms, "\n")
+        or "Aucun pays ici pour l'instant.")
+    panel.cont.ajouter:SetShown(own)
+    panel.cont.jeter:SetShown(own)
+end
+
 -- ── Fiche Pays ──────────────────────────────────────────────────────────────
 
 local countryForm = CreateFrame("Frame", nil, form)
@@ -945,11 +1461,91 @@ countryName:SetScript("OnTextChanged", function(self)
     ZG:RenameCountry(panel.countryId, self:GetText())
     panel:RefreshTree()
 end)
+-- Dans quel continent ce pays se range. « Aucun » le laisse au ras de
+-- l'arbre, là où les pays ont toujours été.
+Label(countryForm, "Dans", FORM_W - M - 252, 4, 252)
+local countryParent = Dropdown(countryForm, FORM_W - M - 252, 24, 252)
+countryParent.items = function()
+    local items = { { text = "(Aucun continent)", value = "" } }
+    for _, continent in ipairs(ZG:GetContinentList()) do
+        if continent.creator == MyName() then
+            items[#items + 1] = { text = continent.name, value = continent.id }
+        end
+    end
+    return items
+end
+countryParent.onSelect = function(value)
+    ZG:SetCountryContinent(panel.countryId, value)
+    panel:RefreshAll()
+end
+countryName:ClearAllPoints()
+Place(countryName, countryForm, M, 24, FORM_W - 2 * M - 268)
 local countryInfo = Caption(countryForm, "", M + 2, 74, FORM_W - 2 * M)
 local countryAdd = Button(countryForm, "+ Nouvelle région dans ce pays", M, 140, 300)
 countryAdd:SetScript("OnClick", function() CreateRegion(panel.countryId) end)
 local countryDelete = DangerButton(countryForm, "Supprimer le pays", 220)
 countryDelete:SetScript("OnClick", function() panel:DeleteCountry(panel.countryId) end)
+-- Remonté sur la ligne de « + Nouvelle région » : le bas de la fiche revient
+-- aux boutons de la carte, qui servent, eux, à chaque geste.
+countryDelete:ClearAllPoints()
+Place(countryDelete, countryForm, FORM_W - M - 220, 140)
+
+-- La carte du pays : toutes les zones de toutes ses régions, une couleur par
+-- RÉGION — la vraie carte des régions. Même outil que celle d'une région, et
+-- donc mêmes gestes : glisser un sommet, clic droit pour en ajouter un,
+-- souder deux sommets. C'est ici qu'on colle deux RÉGIONS l'une à l'autre.
+local pays = { H = 400 }
+pays.map = ZG.CreateZoneMap(countryForm, FORM_W - 2 * M, pays.H, {
+    Regions = function()
+        local liste = {}
+        for _, zone in ipairs(ZG:GetZoneList()) do
+            if zone.countryId == panel.countryId then liste[#liste + 1] = zone end
+        end
+        return liste
+    end,
+    OuvrirZone = function(sub, zone)
+        if not sub or not zone then return end
+        -- Depuis un pays, le nom d'une zone ouvre sa RÉGION : on descend d'un
+        -- cran, on ne saute pas jusqu'au lieu.
+        if pays.detache then panel:ModeNomadePays(false) end
+        panel.passageId = sub.id
+        panel.zoneTab = "carte"
+        Select("zone", zone.id)
+    end,
+    Change = function() Gestes.Dire(pays, pays.own) end,
+})
+Place(pays.map, countryForm, M, 185)
+panel.paysMap = pays.map
+pays.hint = Caption(countryForm, "", M, 185 + pays.H + 6, FORM_W - 2 * M)
+pays.hint:SetHeight(34); pays.hint:SetJustifyV("TOP")
+pays.repos = "Glissez un sommet pour le déplacer, clic droit sur une arête pour en ajouter un, clic droit dans le vide pour tout désélectionner. Le nom d'une zone ouvre sa région.\nPour coller deux régions : cliquez autant de sommets de l'une que de sa voisine, puis « Les confondre »."
+pays.etranger = "Pays d'un autre auteur : la carte se regarde, elle ne se modifie pas."
+Gestes.Poser(pays, countryForm, 185 + pays.H + 44)
+panel.paysBoutons = { fit = pays.fit, weld = pays.weld, unweld = pays.unweld,
+                      clear = pays.clear, undo = pays.undo, hint = pays.hint }
+
+pays.nomade=Button(countryForm,"Nomade",M+458,185+pays.H+84,120,26)
+function panel:ModeNomadePays(actif)
+    if actif==nil then actif=not pays.detache end
+    if actif then
+        if not ZG:GetCountry(self.countryId) then return end
+        if not pays.fenetre then
+            pays.fenetre=UI.Fenetre("crossings-pays-nomade","CARTE DU PAYS",FORM_W+32,780)
+            pays.fenetre:HookScript("OnHide",function() if pays.detache then panel:ModeNomadePays(false) end end)
+        end
+        pays.detache=true
+        Place(countryForm,pays.fenetre,16,64,FORM_W,700)
+        pays.fenetre:SetScale(panel:GetScale());pays.fenetre:Show()
+        countryForm:Show();panel:Hide();pays.nomade:SetText("Rattacher")
+    else
+        pays.detache=false
+        countryForm:SetParent(form);countryForm:ClearAllPoints();countryForm:SetAllPoints(form)
+        if pays.fenetre then pays.fenetre:Hide() end
+        pays.nomade:SetText("Nomade");panel:Show();panel:RefreshAll()
+    end
+end
+pays.nomade:SetScript("OnClick",function() panel:ModeNomadePays() end)
+panel.paysBoutons.nomade=pays.nomade
 
 local function RefreshCountryForm()
     local country = ZG:GetCountry(panel.countryId)
@@ -958,12 +1554,31 @@ local function RefreshCountryForm()
     countryName:SetText(country.name or "")
     panel.suppressEvents = false
     countryName:SetEnabled(own)
-    local n = 0
-    for _, zone in ipairs(ZG:GetZoneList()) do if zone.countryId == country.id then n = n + 1 end end
+    local continent = ZG:GetContinent(country.continentId)
+    countryParent:SetText(continent and continent.name or "(Aucun continent)")
+    SetDropdownEnabled(countryParent, own)
+    local n = #ZG:GetCountryZones(country.id)
     countryInfo:SetText(string.format("%d région(s). Un pays sert seulement à ranger vos régions : il n'apparaît pas dans la bannière.\nGlissez une région de la liste de gauche sur un pays pour l'y ranger.%s",
         n, own and "" or "\nAuteur : " .. country.creator))
     countryAdd:SetShown(own)
     countryDelete:SetShown(own)
+
+    -- La vue se cadre une fois par pays : la refaire à chaque rafraîchissement
+    -- annulerait le zoom en cours.
+    if pays.map.cadree ~= country.id then
+        pays.map.cadree = country.id
+        pays.map:Fit()
+    end
+    pays.map:Draw()
+    -- Sans région, il n'y a rien à montrer ni à souder : la carte et ses
+    -- boutons s'effacent au lieu de rester vides.
+    pays.map:SetShown(n > 0)
+    pays.hint:SetShown(n > 0)
+    for _, b in ipairs({ pays.fit, pays.weld, pays.unweld, pays.clear, pays.undo }) do
+        b:SetShown(n > 0)
+    end
+    pays.own = own
+    Gestes.Dire(pays, own)
 end
 
 -- ── Fiche Région ────────────────────────────────────────────────────────────
@@ -992,17 +1607,25 @@ zoneCountry.onSelect = function(value)
 end
 local zoneStatus = Caption(zoneForm, "", M + 2, 70, FORM_W - 2 * M)
 
+-- Une ZONE est une étendue dessinée (on est dedans ou dehors), un PASSAGE une
+-- porte droite (on la traverse). Elles partageaient un onglet « Passages » où
+-- il fallait deviner, dans une liste, laquelle était laquelle.
+--
+-- La région n'a plus d'onglet Zones : une zone appartient à un lieu et se
+-- règle dans sa fiche. Celle qui ne mène à aucun lieu se rattache depuis la
+-- carte (voir carte.rattacher).
 local zonePages, zoneTabs, ShowZoneTab = Tabs(zoneForm,
-    { { "places", "Lieux" }, { "passages", "Passages" }, { "settings", "Bannière et découverte" } },
+    { { "carte", "Carte" }, { "places", "Lieux" }, { "aura", "Aura" },
+      { "doors", "Passages" }, { "settings", "Bannière" } },
     function() return panel.zoneTab end, function(key) panel.zoneTab = key end)
 panel.zonePages = zonePages
 
 -- Onglet Lieux : la base de données de la région.
 local placesPage = zonePages.places
-Caption(placesPage, "Chaque lieu porte son nom, sa bannière et ses effets. Les passages de l'onglet suivant y mènent.", M, 0, FORM_W - 2 * M)
+Caption(placesPage, "Chaque lieu porte son nom, sa bannière et ses effets. Les zones et les passages des onglets suivants y mènent.", M, 0, FORM_W - 2 * M)
 local addPlaceBtn = Button(placesPage, "+ Nouveau lieu", M, 30, 220)
 addPlaceBtn:SetScript("OnClick", function()
-    CreatePlaceIn(panel.zoneId)
+    CREER.Lieu(panel.zoneId)
 end)
 local placesEmpty = Caption(placesPage, "Aucun lieu. Créez-en un, par exemple « Le bois des Anciens ».", M, 92, FORM_W - 2 * M)
 local placeButtons = {}
@@ -1013,34 +1636,85 @@ for i = 1, MAX_PLACE_ROWS do
 end
 local placesMore = Caption(placesPage, "", M, 84 + MAX_PLACE_ROWS * 42, FORM_W - 2 * M)
 
--- Onglet Passages : la géométrie et ses deux côtés.
-local passagesPage = zonePages.passages
-Label(passagesPage, "Passage", M, 0, 200)
-local passagePicker = Dropdown(passagesPage, M, 20, 340)
+-- L'éditeur de géométrie, UNE fois pour trois emplacements : l'onglet Zones
+-- et l'onglet Passages de la région, et l'onglet Zone d'un lieu. Il déménage
+-- (geoPage change de parent au rafraîchissement) plutôt que d'exister en
+-- trois exemplaires qu'il faudrait corriger trois fois.
+--
+-- `panel.geoScope` dit ce que la liste propose :
+--   "doors" → les passages droits de la région
+--   "place" → les zones qui mènent au lieu ouvert
+local geoPage = CreateFrame("Frame", nil, zoneForm)
+geoPage:SetAllPoints(zonePages.doors)
+geoPage:Hide()   -- RefreshGeoEditor le pose dans l'onglet voulu et le montre
+panel.geoScope = "place"
+
+-- Dans la fiche d'un lieu : TOUTE sa géométrie, quelle que soit sa forme.
+-- Un lieu a une étendue dessinée, une porte a une porte droite — la même
+-- page les montre, elle s'adapte à la forme de ce qu'elle tient.
+local function GeoList()
+    if panel.geoScope == "doors" then return ZG:GetDoorList(panel.zoneId) end
+    -- Chacun sa forme : la fiche d'un lieu montre son étendue, celle d'une
+    -- porte montre sa porte droite. Un vieux passage droit qui mène au lieu
+    -- n'est PAS sa géométrie — il se règle dans l'onglet Passages.
+    local place = ZG:FindPlace(panel.placeId)
+    local veutPolygone = not (place and place.porte)
+    local liste, vus = {}, {}
+    for _, entry in ipairs(ZG:GetPlacePassages(panel.placeId)) do
+        local sub = entry.sub
+        if entry.which == "enter" and not vus[sub.id]
+            and ((sub.shape == "polygon") == veutPolygone) then
+            vus[sub.id] = true; liste[#liste + 1] = sub
+        end
+    end
+    return liste
+end
+-- Le mot suit la FORME de ce qu'on édite, pas l'onglet : la fiche d'une porte
+-- parle de porte, celle d'un lieu parle de zone.
+local function GeoMot()
+    local sub = ZG:FindSubZone(panel.passageId)
+    if sub then return sub.shape == "polygon" and "zone" or "porte" end
+    return panel.geoScope == "doors" and "passage" or "zone"
+end
+
+local geoLabel = Label(geoPage, "Zone", M, 0, 200)
+local passagePicker = Dropdown(geoPage, M, 20, 340)
 passagePicker.items = function()
     local items = {}
-    for _, sub in ipairs(ZG:GetPassageList(panel.zoneId)) do
+    for _, sub in ipairs(GeoList()) do
         items[#items + 1] = { text = (sub.name or "") .. (sub.enabled and "" or " (inactif)"), value = sub.id }
     end
     return items
 end
 passagePicker.onSelect = function(id) panel.passageId = id; panel:RefreshForm() end
-local addPassageBtn = Button(passagesPage, "+ Passage ici", FORM_W - M - 220, 20, 220)
+local addPassageBtn = Button(geoPage, "+ Zone ici", FORM_W - M - 220, 20, 220)
 addPassageBtn:SetScript("OnClick", function()
     local zoneId = panel.zoneId
-    AskCreate("Poser un nouveau passage ?", "Il sera placé à votre position et orienté selon votre regard.", function(name)
-        local places = ZG:GetPlaceList(zoneId)
-        local sub = ZG:CreateSubZone(zoneId, name, places[1] and places[1].id or nil)
-        if sub then panel.passageId = sub.id; panel:RefreshAll() end
-    end)
+    local porte = panel.geoScope == "doors"
+    local lieuVoulu = panel.geoScope == "place" and panel.placeId or nil
+    -- Depuis un lieu, la zone porte son nom d'office : c'est le cas courant,
+    -- et le retaper n'apprend rien à personne.
+    local lieu = lieuVoulu and ZG:FindPlace(lieuVoulu)
+    AskCreate(porte and "Poser un nouveau passage ?" or "Dessiner une nouvelle zone ?",
+        porte and "Il sera placé à votre position et orienté selon votre regard."
+            or "Elle démarre vide : vous poserez ses sommets un par un, en vous déplaçant en jeu.",
+        function(name)
+            local places = ZG:GetPlaceList(zoneId)
+            local sub = ZG:CreateSubZone(zoneId, name,
+                lieuVoulu or (places[1] and places[1].id or nil),
+                not porte and "polygon" or nil)
+            if not sub then return end
+            panel.passageId = sub.id
+            if porte then panel:RefreshAll() else panel:EnterTrace(sub.id) end
+        end,
+        lieu and lieu.name or nil)
 end)
-local passagesEmpty = Caption(passagesPage, "Aucun passage. Placez-vous en jeu à l'endroit voulu, puis « + Passage ici ».\n\n" ..
-    "Passage droit : une porte, entrée par le côté vert, sortie par le côté rouge.\nPérimètre libre : un contour, l'intérieur est l'entrée.", M, 84, FORM_W - 2 * M)
+local passagesEmpty = Caption(geoPage, "", M, 84, FORM_W - 2 * M)
 
-Rule(passagesPage, 68)
-local editor = CreateFrame("Frame", nil, passagesPage)
-Place(editor, passagesPage, 0, 82, FORM_W, 460)
-Label(editor, "Nom du passage", M, 0, 280)
+Rule(geoPage, 68)
+local editor = CreateFrame("Frame", nil, geoPage)
+Place(editor, geoPage, 0, 82, FORM_W, 460)
+local nameLabel = Label(editor, "Nom de la zone", M, 0, 280)
 local passageName = EditBox(editor, M, 18, 280)
 passageName:SetScript("OnTextChanged", function(self)
     if panel.suppressEvents or not panel.passageId then return end
@@ -1051,16 +1725,29 @@ local passageActive = Checkbox(editor, "Actif", M + 296, 25)
 passageActive:SetScript("OnClick", function(self)
     if panel.passageId then ZG:SetSubZoneEnabled(panel.passageId, self:GetChecked()) end
 end)
-Label(editor, "Forme", FORM_W - M - 282, 0, 280)
+-- Changer de forme déménage l'objet dans l'autre onglet : on l'y suit, sinon
+-- il semblerait avoir disparu.
+-- Nommé, et caché avec ses boutons : la couleur du lieu prend exactement sa
+-- place, et les deux titres se superposaient en bouillie (3 novembre 2026).
+panel.formeMot = Label(editor, "Forme", FORM_W - M - 282, 0, 280)
 local shapeLineBtn = Button(editor, "Passage droit", FORM_W - M - 282, 18, 136)
-local shapeRegionBtn = Button(editor, "Périmètre libre", FORM_W - M - 136, 18, 136)
+local shapeRegionBtn = Button(editor, "Zone dessinée", FORM_W - M - 136, 18, 136)
 shapeLineBtn:SetScript("OnClick", function()
-    if panel.passageId then ZG:SetSubZoneShape(panel.passageId, "line"); panel:RefreshForm() end
+    if not panel.passageId then return end
+    ZG:SetSubZoneShape(panel.passageId, "line")
+    if panel.mode == "zone" then panel.zoneTab = "doors" end
+    panel:RefreshForm()
 end)
+-- Une porte qui devient zone quitte l'onglet Passages pour la fiche du lieu
+-- qu'elle dessert : c'est là que les zones se règlent désormais.
 shapeRegionBtn:SetScript("OnClick", function()
     if not panel.passageId then return end
     ZG:SetSubZoneShape(panel.passageId, "polygon")
     local sub = ZG:FindSubZone(panel.passageId)
+    if sub and sub.enterPlace and ZG:FindPlace(sub.enterPlace) then
+        panel.placeTab = "zone"
+        Select("place", sub.enterPlace, panel.zoneId)
+    end
     if sub and not sub.regionReady then panel:EnterTrace(sub.id) else panel:RefreshForm() end
 end)
 
@@ -1103,10 +1790,98 @@ leavePicker.onSelect = function(value)
 end
 panel.pickers = { passage = passagePicker, enter = enterPicker, leave = leavePicker }
 
+-- La tranche d'altitude d'un intérieur. Elle prend la place du lieu « en
+-- sortant », qu'une étendue dessinée n'a pas. Rangée sur `panel` et non dans
+-- une table à elle : ce fichier est au plafond des 200 locaux de Lua 5.1.
+--
+-- On ne dessine pas un volume sommet par sommet : on dessine son sol, puis on
+-- dit de combien il descend et monte. Le repère, c'est le `z` relevé en
+-- posant la zone — « Reprendre le sol ici » le recale sur l'étage où l'on se
+-- tient.
+panel.hauteur = {}
+panel.hauteur.titre = Label(editor, "Intérieur : tranche d'altitude (yards)", FORM_W / 2 + 8, 68, FORM_W / 2 - M - 8)
+panel.hauteur.basMot = Caption(editor, "sous", FORM_W / 2 + 8, 94, 36)
+panel.hauteur.bas = EditBox(editor, FORM_W / 2 + 44, 86, 58, FIELD_H, 4)
+panel.hauteur.hautMot = Caption(editor, "sur", FORM_W / 2 + 110, 94, 30)
+panel.hauteur.haut = EditBox(editor, FORM_W / 2 + 142, 86, 58, FIELD_H, 4)
+panel.hauteur.sol = Button(editor, "Reprendre le sol ici", FORM_W / 2 + 210, 86, FORM_W / 2 - M - 218)
+panel.hauteur.Poser = function()
+    if panel.suppressEvents or not panel.passageId then return end
+    ZG:SetSubZoneHeights(panel.passageId, panel.hauteur.bas:GetText(), panel.hauteur.haut:GetText())
+    panel:RefreshForm()
+end
+for _, champ in ipairs({ panel.hauteur.bas, panel.hauteur.haut }) do
+    champ:SetScript("OnEnterPressed", panel.hauteur.Poser)
+    champ:SetScript("OnEditFocusLost", panel.hauteur.Poser)
+end
+panel.hauteur.sol:SetScript("OnClick", function()
+    if panel.passageId and ZG:RecaptureSubZoneHeight(panel.passageId) then panel:RefreshForm() end
+end)
+
+-- ── Couleur d'une zone ──────────────────────────────────────────────────
+-- Une région porte sa couleur, chaque lieu en reçoit une variante, et un lieu
+-- peut imposer la sienne. Le pavé montre la couleur courante ; le sélecteur
+-- du jeu fait le reste. Rangé sur `panel` pour la même raison que la hauteur :
+-- la fonction qui s'en sert est déclarée plus haut dans le fichier.
+--
+-- `Pave(parent, x, y, Lire, Ecrire)` : Lire rend {r,g,b}, Ecrire la pose.
+panel.couleur = {}
+function panel.couleur.Pave(parent, x, y, Lire, Ecrire)
+    local b = CreateFrame("Button", nil, parent)
+    b:SetSize(26, 26)
+    UI.Surface(b)
+    b.pastille = b:CreateTexture(nil, "ARTWORK")
+    b.pastille:SetPoint("TOPLEFT", 3, -3); b.pastille:SetPoint("BOTTOMRIGHT", -3, 3)
+    Place(b, parent, x, y)
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Couleur sur la carte", 1, 1, 1)
+        GameTooltip:AddLine("Clic droit : revenir à la couleur héritée.", .7, .7, .7)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    b:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    b:SetScript("OnClick", function(_, bouton)
+        if bouton == "RightButton" then Ecrire(nil); panel:RefreshAll(); return end
+        local c = Lire() or { 1, 1, 1 }
+        -- Le sélecteur du jeu a changé de forme selon les versions : on pose
+        -- les deux écritures, celle d'aujourd'hui et l'ancienne.
+        local function pris()
+            local r, v, bl = ColorPickerFrame:GetColorRGB()
+            Ecrire(r, v, bl); panel:RefreshAll()
+        end
+        local info = { r = c[1], g = c[2], b = c[3], hasOpacity = false,
+                       swatchFunc = pris, opacityFunc = pris,
+                       cancelFunc = function() end }
+        if ColorPickerFrame.SetupColorPickerAndShow then
+            ColorPickerFrame:SetupColorPickerAndShow(info)
+        else
+            ColorPickerFrame.func, ColorPickerFrame.opacityFunc = pris, pris
+            ColorPickerFrame.cancelFunc = info.cancelFunc
+            ColorPickerFrame.hasOpacity = false
+            ColorPickerFrame:SetColorRGB(c[1], c[2], c[3])
+            ColorPickerFrame:Hide(); ColorPickerFrame:Show()
+        end
+    end)
+    b.Lire = Lire
+    return b
+end
+
+-- Celui du LIEU, dans son onglet Zone, là où « Forme » n'a rien à montrer.
+panel.couleur.lieuMot = Label(editor, "Couleur", FORM_W - M - 282, 0, 120)
+panel.couleur.lieu = panel.couleur.Pave(editor, FORM_W - M - 282, 18,
+    function()
+        local place, zone = ZG:FindPlace(panel.placeId)
+        return place and ZG:PlaceColor(place, zone) or nil
+    end,
+    function(r, v, b) ZG:SetPlaceColor(panel.placeId, r, v, b) end)
+
 local radarRow = CreateFrame("Frame", nil, editor)
 Place(radarRow, editor, M, 140, FORM_W - 2 * M, 284)
+-- L'éditeur déménage : le guide suit ce que geoPage montre, où qu'il soit.
 local radar = ZG.CreatePassageGuide(radarRow, function()
-    return panel.mode == "zone" and panel.zoneTab == "passages" and ZG:FindSubZone(panel.passageId) or nil
+    if not (geoPage:IsShown() and editor:IsShown()) then return nil end
+    return ZG:FindSubZone(panel.passageId)
 end)
 radar:SetPoint("TOPLEFT", radarRow, "TOPLEFT", 0, 0)
 
@@ -1172,7 +1947,9 @@ clearPointsBtn:SetScript("OnClick", function()
     if panel.passageId then ZG:ClearRegionPoints(panel.passageId); panel:RefreshForm() end
 end)
 local borderBtn = Button(radarRow, "Reprendre une frontière…", SIDE_X, 102, SIDE_W)
-local finishRegionBtn = Button(radarRow, "Valider le périmètre", SIDE_X, 142, SIDE_W)
+-- Fermer une zone, c'est relier son dernier sommet au premier. C'est ce que
+-- « Valider le périmètre » faisait, sous un nom qui ne le disait pas.
+local finishRegionBtn = Button(radarRow, "Fermer la zone", SIDE_X, 142, SIDE_W)
 finishRegionBtn:SetScript("OnClick", function()
     local sub = ZG:FindSubZone(panel.passageId)
     if not sub then return end
@@ -1181,7 +1958,7 @@ finishRegionBtn:SetScript("OnClick", function()
         panel:EnterTrace(sub.id)
         return
     elseif not ZG:FinishRegion(sub.id) then
-        OmegaHub.Print("Crossings : il faut au moins 3 points pour fermer un périmètre.")
+        ZG.Host.Info("Crossings : il faut au moins 3 sommets pour fermer une zone.")
     end
     panel:RefreshForm()
 end)
@@ -1558,31 +2335,14 @@ do
 local AW, AH, HEAD = 720, 514, 56
 local COL = (AW - 3 * M) / 2
 local LIST_Y, LIST_H, ROW = 136, 270, 30
-auraWin:SetSize(AW, AH); auraWin:SetPoint("CENTER"); auraWin:SetFrameStrata("DIALOG")
-auraWin:EnableMouse(true); auraWin:SetClampedToScreen(true); auraWin:SetMovable(true)
-UI.Surface(auraWin); auraWin:Hide()
--- Fond opaque : le panneau de Crossings ne doit pas transparaître.
-if auraWin.surfaceBg then UI.ApplyWindowBackground(auraWin.surfaceBg, 1) end
-
--- En-tête, comme celui du panneau principal ; on déplace la fenêtre en le saisissant.
+auraWin:SetSize(AW, AH); auraWin:SetFrameStrata("DIALOG")
+-- Une UI.Fenetre de LCM autour (UI.Habiller) ; le nom du passage passe en
+-- sous-titre de la couronne.
+local auraFenetre = UI.Habiller(auraWin, "auras", "Auras imposées", HEAD)
+auraWin:Hide()
 local head = CreateFrame("Frame", nil, auraWin)
 head:SetPoint("TOPLEFT", 1, -1); head:SetPoint("TOPRIGHT", -1, -1); head:SetHeight(HEAD)
-head:EnableMouse(true); head:RegisterForDrag("LeftButton")
-head:SetScript("OnDragStart", function() auraWin:StartMoving() end)
-head:SetScript("OnDragStop", function() auraWin:StopMovingOrSizing() end)
-local headBg = head:CreateTexture(nil, "BACKGROUND"); headBg:SetAllPoints()
-UI.ApplyWindowBackground(headBg, 0.70)
-local headAccent = head:CreateTexture(nil, "ARTWORK"); headAccent:SetWidth(3)
-headAccent:SetPoint("TOPLEFT"); headAccent:SetPoint("BOTTOMLEFT")
-headAccent:SetColorTexture(unpack(UI.colors.tabLine))
-local headTitle = head:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-headTitle:SetPoint("TOPLEFT", head, "TOPLEFT", 16, -9)
-headTitle:SetText("Auras imposées"); UI.ApplyTitle(headTitle)
-auraWin.title = Caption(head, "", 16, 33, AW - 80)
-local headSep = auraWin:CreateTexture(nil, "ARTWORK")
-headSep:SetPoint("TOPLEFT", 1, -(HEAD + 1)); headSep:SetPoint("TOPRIGHT", -1, -(HEAD + 1)); headSep:SetHeight(1)
-UI.ApplySeparator(headSep)
-UI.CreateCloseButton(head, function() auraWin:Hide() end)
+auraWin.title = { SetText = function(_, texte) auraFenetre:SousTitre(texte or "") end }
 
 local hint = Caption(auraWin, "Tant qu'un joueur se trouve dans ce passage, ces auras lui sont posées, et reposées si elles disparaissent, y compris juste après sa connexion. Elles sont retirées dès qu'il en sort.", M, HEAD + 12, AW - 2 * M)
 hint:SetHeight(30)
@@ -1789,14 +2549,14 @@ local clear = Button(content, "Effacer tout", X + (CW + 8) / 2, 114, (CW - 8) / 
 local borderPick = Button(content, "Reprendre une frontière…", X, 154, CW)
 local declareBtn = Button(content, "Gérer les frontières…", X, 252, CW)
 declareBtn:SetScript("OnClick", function() panel:OpenDeclareBorder() end)
-local finish = Button(content, "Valider le périmètre", X, 292, CW, 38)
+local finish = Button(content, "Fermer la zone", X, 292, CW, 38)
 
 local function Refresh()
     local sub = ZG:FindSubZone(panel.tracingId)
     if not sub then return end
-    title:SetText("TRACÉ DU PÉRIMÈTRE  ·  " .. string.upper(sub.name or ""))
+    title:SetText("TRACÉ DE LA ZONE  ·  " .. string.upper(sub.name or ""))
     local n = sub.points and #sub.points or 0
-    count:SetText(string.format(n < 3 and "|cffe6c94d%d point(s) — il en faut au moins 3.|r" or "|cffe6c94d%d points — prêt à valider.|r", n))
+    count:SetText(string.format(n < 3 and "|cffe6c94d%d sommet(s) — il en faut au moins 3.|r" or "|cffe6c94d%d sommets — prête à fermer.|r", n))
 end
 trace.Refresh = Refresh
 
@@ -1810,7 +2570,7 @@ clear:SetScript("OnClick", function()
     local sub = ZG:FindSubZone(panel.tracingId)
     local n = sub and sub.points and #sub.points or 0
     if n == 0 then return end
-    Confirm(string.format("Effacer les %d points de ce périmètre ?", n), function()
+    Confirm(string.format("Effacer les %d sommets de cette zone ?", n), function()
         ZG:ClearRegionPoints(panel.tracingId); Refresh()
     end)
 end)
@@ -1819,7 +2579,7 @@ finish:SetScript("OnClick", function()
     if ZG:FinishRegion(panel.tracingId) then
         panel:ExitTrace()
     else
-        count:SetText("|cffe6c94dIl faut au moins 3 points pour fermer le périmètre.|r")
+        count:SetText("|cffe6c94dIl faut au moins 3 sommets pour fermer la zone.|r")
     end
 end)
 back:SetScript("OnClick", function() panel:ExitTrace() end)
@@ -1827,6 +2587,9 @@ back:SetScript("OnClick", function() panel:ExitTrace() end)
 function panel:EnterTrace(id)
     local sub = ZG:FindSubZone(id)
     if not sub or sub.shape ~= "polygon" then return end
+    -- Le tracé rend la main au panneau : la page Carte doit y être rentrée,
+    -- sinon on reviendrait sur un onglet Carte vide.
+    if panel.carteFenetre and panel.carteFenetre:IsShown() then panel:ModeNomade(false) end
     panel.tracingId, panel.passageId = id, id
     panel:Hide()   -- libère la minimap du tracé du panneau avant de la prendre ici
     trace:ClearAllPoints()
@@ -1834,17 +2597,26 @@ function panel:EnterTrace(id)
     if pos then trace:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4]) else trace:SetPoint("BOTTOM", UIParent, "BOTTOM", 0, 180) end
     Refresh()
     trace:Show()
-    -- Contour vide et frontières déclarées à proximité : on propose d'en partir.
-    if #(sub.points or {}) == 0 and #ZG:GetDeclaredBorders(id) > 0 then
-        borderPick:GetScript("OnClick")(borderPick)
-    end
+    -- On n'ouvre plus la fenêtre des frontières d'office : elle surgissait
+    -- dès qu'on commençait un tracé, devant le tracé, alors que la frontière
+    -- se pose maintenant sur la carte, après coup.
 end
 
 function panel:ExitTrace()
     trace:Hide()
     local sub, zone = ZG:FindSubZone(panel.tracingId)
     panel.tracingId = nil
-    if sub then panel.mode, panel.zoneId, panel.zoneTab, panel.passageId = "zone", zone.id, "passages", sub.id end
+    -- Un tracé revient chez le lieu qu'il dessert ; sans lieu, sur la carte
+    -- de la région, d'où une zone orpheline se rattache. Le contour de la
+    -- région n'a pas de fiche de lieu : il revient sur la carte, comme elle.
+    local lieu = sub and sub.enterPlace and ZG:FindPlace(sub.enterPlace)
+    if lieu and not lieu.pourRegion then
+        panel.mode, panel.placeId, panel.passageId, panel.placeTab =
+            "place", sub.enterPlace, sub.id, "zone"
+        if zone then panel.zoneId = zone.id end
+    elseif sub then
+        panel.mode, panel.zoneId, panel.zoneTab, panel.passageId = "zone", zone.id, "carte", sub.id
+    end
     panel:RefreshAll()
     panel:Show()
 end
@@ -1869,10 +2641,11 @@ cloneBtn:SetScript("OnClick", function()
     local clone = panel.passageId and ZG:CloneSubZone(panel.passageId)
     if clone then panel.passageId = clone.id; panel:RefreshAll() end
 end)
-local deletePassageBtn = Button(radarRow, "Supprimer le passage", SIDE_X, 252, SIDE_W)
+local deletePassageBtn = Button(radarRow, "Supprimer la zone", SIDE_X, 252, SIDE_W)
 deletePassageBtn:SetScript("OnClick", function()
     local id = panel.passageId
-    Confirm("Supprimer ce passage ? Les lieux sont conservés.", function()
+    local mot = GeoMot()
+    Confirm(string.format("Supprimer cette %s ? Les lieux sont conservés.", mot), function()
         ZG:RemoveSubZone(id); panel.passageId = nil; panel:RefreshAll()
     end)
 end)
@@ -1896,19 +2669,337 @@ end)
 local zoneDelete = Button(settingsPage, "Supprimer la région", M, 350, 220)
 zoneDelete:SetScript("OnClick", function() panel:DeleteRegion(panel.zoneId) end)
 
-local function RefreshPassageEditor(zone, own)
-    local passages = ZG:GetPassageList(zone.id)
-    local sub = ZG:FindSubZone(panel.passageId)
-    if not sub or not zone.subZones[sub.id] then
-        sub = passages[1]
+-- ── Onglet Carte : toutes les zones de la région, et la frontière ────────
+--
+-- Deux zones se collent en désignant leurs sommets ici, puis en disant qu'ils
+-- se confondent. L'ancienne frontière (un tronçon nommé, repris en dessinant
+-- la zone suivante) obligeait à dessiner dans le bon ordre et laissait sans
+-- solution la zone qui touche deux voisines à la fois.
+
+-- Tout l'onglet dans UNE table : Lua 5.1 n'accepte que 200 variables locales
+-- dans le corps d'un fichier, et ce panneau en frôle le plafond (il l'a
+-- dépassé le 1er novembre 2026, et plus rien ne se chargeait).
+-- Une ligne au-dessus de la carte pour le contour de la RÉGION : CARTE_H est
+-- le BAS de la carte, pour que tout ce qui se pose dessous ne bouge pas.
+local carte = { page = zonePages.carte, H = 408, Y = 32 }
+local cartePage, CARTE_H = carte.page, 32 + 408
+carte.map = ZG.CreateZoneMap(cartePage, FORM_W - 2 * M, carte.H, {
+    Region = function() return ZG:GetZone(panel.zoneId) end,
+    OuvrirZone = function(sub, zone)
+        if not sub then return end
+        -- Le nom d'une zone ouvre le LIEU qu'elle dessert, sur son onglet
+        -- Zone : c'est là qu'on la règle. Une zone qui ne mène nulle part n'a
+        -- pas de fiche où aller — on la désigne ici, et le menu de
+        -- rattachement apparaît sous la carte.
+        --
+        -- En nomade, on quitte d'abord la petite fenêtre : la fiche visée est
+        -- dans le panneau, et la carte seule ne sait pas la montrer.
+        if carte.fenetre and carte.fenetre:IsShown() then panel:ModeNomade(false) end
+        local place = sub.enterPlace and ZG:FindPlace(sub.enterPlace)
+        panel.passageId = sub.id
+        if place and place.pourRegion then
+            -- Le contour de la région n'a pas de fiche de lieu : il EST la
+            -- région, dont on regarde déjà la carte.
+            carte.orpheline = nil
+            panel:RefreshAll()
+        elseif place then
+            carte.orpheline = nil
+            -- Un bâtiment s'ouvre sur SA carte : c'est son intérieur qu'on
+            -- vient voir en cliquant son point.
+            panel.placeTab = place.batiment and "carte" or "zone"
+            Select("place", place.id, zone and zone.id or panel.zoneId)
+        else
+            carte.orpheline = sub.id
+            panel:RefreshAll()
+        end
+    end,
+    Change = function() if panel.RefreshCarte then panel:RefreshCarte() end end,
+})
+Place(carte.map, cartePage, M, carte.Y)
+panel.zoneMap = carte.map
+
+-- Le contour de la région : l'étendue qui contient ses lieux. Hors de tout
+-- lieu mais dedans, c'est elle qui donne la bannière — et c'est elle qu'on
+-- soude aux régions voisines depuis la carte du pays.
+carte.contour = Button(cartePage, "Dessiner le contour de la région", M, 0, 262)
+carte.contour:SetScript("OnClick", function()
+    local sub = ZG:CreateRegionArea(panel.zoneId)
+    if sub then panel:EnterTrace(sub.id) end
+end)
+-- Mode nomade : la carte seule, dans une fenêtre à part. Le panneau entier
+-- occupe tout l'écran et cache le jeu — or c'est en jeu qu'on relève un
+-- contour, et il faut voir où l'on marche pendant qu'on le retouche.
+carte.nomade = Button(cartePage, "Nomade", M + 270, 0, 96, 26)
+carte.nomade:SetScript("OnClick", function() panel:ModeNomade() end)
+-- La couleur de la RÉGION : ses lieux en reçoivent chacun une variante.
+carte.couleur = panel.couleur.Pave(cartePage, M + 374, 0,
+    function() return ZG:ZoneColor(ZG:GetZone(panel.zoneId)) end,
+    function(r, v, b) ZG:SetZoneColor(panel.zoneId, r, v, b) end)
+carte.contourMot = Caption(cartePage, "", M + 410, 2, FORM_W - 2 * M - 410)
+carte.contourMot:SetHeight(28)
+carte.contourMot:SetJustifyV("TOP")
+
+carte.hint = Caption(cartePage, "", M, CARTE_H + 6, FORM_W - 2 * M)
+carte.hint:SetHeight(34)
+carte.hint:SetJustifyV("TOP")
+carte.repos = "Glissez un sommet pour le déplacer, clic droit sur une arête pour en ajouter un, clic droit dans le vide pour tout désélectionner. Le nom d'une zone ouvre son lieu ; le carré violet d'un bâtiment se glisse pour le déplacer dans la région.\nPour une frontière : cliquez autant de sommets d'une zone que de sa voisine, puis « Les confondre »."
+carte.etranger = "Région d'un autre auteur : la carte se regarde, elle ne se modifie pas."
+Gestes.Poser(carte, cartePage, CARTE_H + 44)
+-- Une zone qui ne mène à aucun lieu n'a plus de fiche où se régler depuis que
+-- l'onglet Zones a disparu. On la rattache ici, et elle rejoint son lieu.
+carte.rattacherLabel = Label(cartePage, "", M + 458, CARTE_H + 70, FORM_W - 2 * M - 458)
+carte.rattacher = Dropdown(cartePage, M + 458, CARTE_H + 88, FORM_W - 2 * M - 458)
+carte.rattacher.items = function()
+    local items = {}
+    for _, place in ipairs(ZG:GetPlaceList(panel.zoneId)) do
+        items[#items + 1] = { text = place.name, value = place.id }
+    end
+    if #items == 0 then items[1] = { text = "Cette région n'a aucun lieu", title = true } end
+    return items
+end
+carte.rattacher.onSelect = function(placeId)
+    local id = carte.orpheline
+    if not id or not placeId then return end
+    ZG:SetPassagePlace(id, "enter", placeId)
+    carte.orpheline = nil
+    panel.passageId = id
+    panel.placeTab = "zone"
+    Select("place", placeId, panel.zoneId)
+end
+-- Une zone orpheline qu'on ne veut rattacher à rien : avant, on ne pouvait
+-- que la laisser traîner. Elle se dessinait encore, portait encore ses auras,
+-- et aucune fiche ne la montrait plus.
+carte.jeter = Button(cartePage, "Supprimer cette zone", M + 458, CARTE_H + 124, FORM_W - 2 * M - 458)
+carte.jeter:SetScript("OnClick", function()
+    local id = carte.orpheline
+    local sub = id and ZG:FindSubZone(id)
+    if not sub then return end
+    local n = #(sub.points or {})
+    Confirm(string.format("Supprimer « %s » ? Ses %d sommet(s) sont perdus.", sub.name or "", n), function()
+        ZG:RemoveSubZone(id)
+        carte.orpheline = nil
+        panel:RefreshAll()
+    end)
+end)
+
+panel.carteBoutons = { fit = carte.fit, weld = carte.weld, unweld = carte.unweld,
+                       clear = carte.clear, undo = carte.undo, hint = carte.hint,
+                       rattacher = carte.rattacher, jeter = carte.jeter,
+                       contour = carte.contour,
+                       contourMot = carte.contourMot, nomade = carte.nomade }
+
+-- ── Mode nomade ─────────────────────────────────────────────────────────
+-- La page Carte entière déménage dans une petite fenêtre, et le panneau
+-- s'efface. C'est le même procédé que l'éditeur de géométrie (geoPage change
+-- de parent) : une seconde carte, entretenue en double, aurait fini par ne
+-- plus montrer la même chose que la première.
+carte.H_PAGE = 32 + 408 + 84 + 32   -- hauteur utile de la page Carte
+carte.fenetre = CreateFrame("Frame", "ZoneGateNomade", UIParent)
+carte.fenetre:SetSize(FORM_W + 2 * PAD, carte.H_PAGE + 2 * PAD + 30)
+carte.fenetre:SetFrameStrata("HIGH"); carte.fenetre:SetClampedToScreen(true)
+carte.fenetre:SetMovable(true); carte.fenetre:EnableMouse(true)
+carte.fenetre:RegisterForDrag("LeftButton")
+carte.fenetre:SetScript("OnDragStart", carte.fenetre.StartMoving)
+carte.fenetre:SetScript("OnDragStop", function(self)
+    self:StopMovingOrSizing()
+    local point, _, relPoint, x, y = self:GetPoint()
+    ZoneGateCharDB = ZoneGateCharDB or {}
+    ZoneGateCharDB.nomadePos = { point, relPoint, x, y }
+end)
+UI.Surface(carte.fenetre); carte.fenetre:Hide()
+carte.fenetreTitre = Label(carte.fenetre, "", PAD, 10, FORM_W - 460)
+carte.fenetreFin = Button(carte.fenetre, "Panneau complet", FORM_W + PAD - 150, 6, 150, 24)
+carte.fenetreFin:SetScript("OnClick", function() panel:ModeNomade(false) end)
+panel.carteFenetre = carte.fenetre
+
+-- ── Le terrain sous le tracé ────────────────────────────────────────────
+-- L'image de la zone derrière le dessin, à la même échelle : on voit sur quoi
+-- on pose ses sommets au lieu de les deviner sur un quadrillage vide.
+--
+-- La MINIMAP a été essayée et retirée. Deux raisons, et la seconde suffit :
+-- elle ne montre qu'un disque de 230 yards au mieux, donc elle ne couvrira
+-- jamais une région ; et comme le jeu refuse de la rogner, la faire tenir
+-- derrière une page qui déménage entre le panneau et la fenêtre nomade
+-- demandait de forcer caches et niveaux d'affichage — ce qui a rendu le
+-- panneau transparent. L'image de zone n'a aucun de ces défauts : ce sont des
+-- textures ordinaires, dans le cadre, sur la zone entière.
+carte.MODES = { "aucun", "carte" }
+carte.MOT_FOND = { aucun = "Fond : aucun", carte = "Fond : carte" }
+carte.modeFond = "aucun"
+carte.minimapBtn = Button(carte.fenetre, "Fond : aucun", FORM_W + PAD - 272, 6, 116, 24)
+panel.carteBoutons.minimap = carte.minimapBtn
+
+-- Le dossier des tuiles de minimap, réglable : le nom n'est pas exposé aux
+-- addons, on le devine depuis le nom de la carte et on le corrige ici quand
+-- la devinette tombe à côté.
+carte.dossier = EditBox(carte.fenetre, FORM_W + PAD - 420, 6, 140, 24, 32)
+carte.dossier:SetScript("OnEnterPressed", function(self)
+    local _, mapID = carte.map:Dessinables()
+    if mapID then ZG:SetMinimapDir(mapID, self:GetText()) end
+    self:ClearFocus()
+    if carte.modeFond == "carte" then carte.PoserMode("carte") end
+end)
+carte.dossierMot = Caption(carte.fenetre, "Tuiles", FORM_W + PAD - 480, 12, 56)
+
+-- Revient au fond uni.
+function carte.FondOff()
+    if carte.modeFond == "aucun" then return end
+    carte.modeFond = "aucun"
+    carte.map.fondCarte = nil
+    carte.minimapBtn:SetText(carte.MOT_FOND.aucun)
+    carte.map:Draw()
+end
+
+function carte.PoserMode(mode)
+    carte.FondOff()
+    if mode == "aucun" then return end
+    carte.modeFond = "carte"
+    carte.map.fondCarte = true
+    carte.map:Draw()
+    if not carte.map.fondPose then
+        local pourquoi = carte.map.fondPourquoi
+        carte.FondOff()
+        -- La raison en clair, et le dossier essayé : une carte muette, un
+        -- mauvais nom de dossier et une carte sans image ne se corrigent pas
+        -- pareil, et de dehors elles se ressemblent toutes les trois.
+        carte.hint:SetText("|cffe6c94dPas de terrain ici : " .. (pourquoi or "le jeu ne donne pas de carte")
+            .. (carte.map.fondDossier and (" (dossier essayé : " .. carte.map.fondDossier .. ")") or "") .. ".|r")
+        return
+    end
+    carte.minimapBtn:SetText(carte.MOT_FOND.carte)
+    if carte.map.fondDossier then
+        panel.suppressEvents = true
+        carte.dossier:SetText(carte.map.fondDossier)
+        panel.suppressEvents = false
+    end
+end
+
+carte.minimapBtn:SetScript("OnClick", function()
+    carte.PoserMode(carte.modeFond == "aucun" and "carte" or "aucun")
+end)
+UISpecialFrames = UISpecialFrames or {}
+table.insert(UISpecialFrames, "ZoneGateNomade")
+
+-- actif : true pour partir, false pour revenir, nil pour basculer.
+function panel:ModeNomade(actif)
+    if actif == nil then actif = not carte.fenetre:IsShown() end
+    if actif then
+        if not ZG:GetZone(panel.zoneId) then return end
+        panel.mode, panel.zoneTab = "zone", "carte"
+        Place(cartePage, carte.fenetre, PAD, PAD + 30, FORM_W, carte.H_PAGE)
+        carte.fenetre:SetScale(panel:GetScale())
+        carte.fenetre:ClearAllPoints()
+        local pos = ZoneGateCharDB and ZoneGateCharDB.nomadePos
+        if pos then carte.fenetre:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
+        else carte.fenetre:SetPoint("CENTER") end
+        carte.fenetre:Show()
+        panel:Hide()
+    else
+        -- Le terrain d'abord rendu : la minimap doit retrouver son coin avant
+        -- que la page ne quitte la fenêtre.
+        carte.FondOff()
+        -- La page retrouve sa place dans les onglets, à l'identique.
+        Place(cartePage, zoneForm, 0, PAGE_Y, FORM_W, PANEL_H - HEADER_H - 42 - PAGE_Y)
+        carte.fenetre:Hide()
+        panel:Show()
+    end
+    carte.nomade:SetText(actif and "Fermer" or "Nomade")
+    panel:RefreshAll()
+end
+
+-- Fermée par Échap : la page doit rentrer, sinon le panneau rouvrirait sur un
+-- onglet Carte vide.
+carte.fenetre:SetScript("OnHide", function()
+    if cartePage:GetParent() == carte.fenetre then panel:ModeNomade(false) end
+end)
+
+-- Ce que la carte dit d'elle-même : les boutons et la phrase sont partagés
+-- avec la carte du pays (voir Gestes), le rattachement d'une zone orpheline
+-- est propre à la région.
+function panel:RefreshCarte()
+    local zone = ZG:GetZone(panel.zoneId)
+    local own = zone and zone.creator == MyName()
+
+    -- En nomade, la petite fenêtre dit de quelle région il s'agit : son nom
+    -- n'est plus nulle part ailleurs à l'écran.
+    carte.fenetreTitre:SetText("CARTE · " .. string.upper(zone and ZoneTitle(zone) or ""))
+
+    carte.couleur:SetShown(own and true or false)
+    if own then
+        local c = carte.couleur.Lire() or { 1, 1, 1 }
+        carte.couleur.pastille:SetColorTexture(c[1], c[2], c[3], 1)
+    end
+
+    -- Le contour de la région : à dessiner, ou à reprendre.
+    local contour = ZG:GetRegionArea(panel.zoneId)
+    carte.contour:SetShown(own and true or false)
+    carte.contourMot:SetShown(own and true or false)
+    if own then
+        local trace = contour and contour.points and #contour.points > 0
+        carte.contour:SetText(trace and "Reprendre le contour de la région" or "Dessiner le contour de la région")
+        if not trace then
+            carte.contourMot:SetText("L'étendue de la région entière : hors de tout lieu mais dedans, c'est elle qui s'affiche.")
+        elseif contour.regionReady then
+            carte.contourMot:SetText(string.format("%d sommet(s), fermé. Ses sommets se soudent aux régions voisines depuis la fiche du pays.", #contour.points))
+        else
+            carte.contourMot:SetText(string.format("|cffe6c94d%d sommet(s), pas encore fermé : il ne s'affichera pas tant qu'il ne l'est pas.|r", #contour.points))
+        end
+    end
+
+    -- Le menu de rattachement ne sort que pour une zone orpheline désignée.
+    local orpheline = carte.orpheline and ZG:FindSubZone(carte.orpheline)
+    if orpheline and orpheline.enterPlace then orpheline = nil end
+    carte.rattacherLabel:SetShown(own and orpheline ~= nil)
+    carte.rattacher:SetShown(own and orpheline ~= nil)
+    carte.jeter:SetShown(own and orpheline ~= nil)
+    if own and orpheline then
+        carte.rattacherLabel:SetText(string.format("« %s » ne mène à aucun lieu (%d sommets)",
+            orpheline.name or "", #(orpheline.points or {})))
+        carte.rattacher:SetText("Rattacher à un lieu…")
+    end
+
+    Gestes.Dire(carte, own)
+end
+
+-- L'éditeur de géométrie, dans l'onglet où il est appelé. `scope` vaut
+-- "zones", "doors" ou "place" (voir GeoList).
+local function RefreshGeoEditor(page, scope, own)
+    panel.geoScope = scope
+    geoPage:SetParent(page)
+    geoPage:ClearAllPoints()
+    geoPage:SetAllPoints(page)
+    geoPage:Show()
+
+    local porte = scope == "doors"
+    local liste = GeoList()
+    -- La sélection retenue doit appartenir à la liste affichée : sinon
+    -- l'onglet Zones montrerait le passage choisi dans l'onglet voisin.
+    local sub
+    for _, candidat in ipairs(liste) do
+        if candidat.id == panel.passageId then sub = candidat; break end
+    end
+    if not sub then
+        sub = liste[1]
         panel.passageId = sub and sub.id or nil
     end
+
+    -- Dans la fiche d'un lieu, c'est la nature du lieu qui décide : une porte
+    -- pose une porte droite, un lieu dessine une étendue.
+    local place = scope == "place" and ZG:FindPlace(panel.placeId) or nil
+    local droite = porte or (place ~= nil and place.porte == true)
+
+    geoLabel:SetText(droite and "Porte" or "Zone")
+    addPassageBtn:SetText(droite and "+ Porte ici" or "+ Zone ici")
     addPassageBtn:SetShown(own)
+    passagesEmpty:SetText(droite
+        and "Aucune porte posée. Placez-vous en jeu à l'endroit voulu, puis « + Porte ici ».\n\nUne porte se traverse : on entre par le côté vert, on sort par le côté rouge."
+        or "Aucune zone ne mène à ce lieu.\n\nPosez ses sommets avec « + Zone ici », en vous déplaçant en jeu.")
     passagePicker:SetShown(sub ~= nil)
     passagesEmpty:SetShown(sub == nil)
     editor:SetShown(sub ~= nil)
     if not sub then return end
 
+    nameLabel:SetText(droite and "Nom de la porte" or "Nom de la zone")
     passagePicker:SetText(sub.name or "")
     panel.suppressEvents = true
     passageName:SetText(sub.name or "")
@@ -1918,9 +3009,27 @@ local function RefreshPassageEditor(zone, own)
     passageActive:SetEnabled(own)
 
     local isPolygon = sub.shape == "polygon"
+    -- Plus de bascule de forme dans la fiche d'un lieu : un lieu dessine une
+    -- étendue, une porte se traverse, et on ne passe pas de l'un à l'autre.
+    -- Le choix ne survit que dans l'onglet Passages de la région, qui porte
+    -- les tracés d'avant cette séparation.
     shapeLineBtn.accent:SetShown(not isPolygon)
     shapeRegionBtn.accent:SetShown(isPolygon)
-    shapeLineBtn:SetShown(own); shapeRegionBtn:SetShown(own)
+    shapeLineBtn:SetShown(own and scope == "doors")
+    shapeRegionBtn:SetShown(own and scope == "doors")
+    panel.formeMot:SetShown(own and scope == "doors")
+
+    -- La couleur du lieu prend la place de « Forme », que la fiche d'un lieu
+    -- ne montre pas : un lieu dessine une étendue, on n'en change pas.
+    local colorable = own and isPolygon and scope == "place" and place ~= nil
+        and not place.porte
+    panel.couleur.lieuMot:SetShown(colorable and true or false)
+    panel.couleur.lieu:SetShown(colorable and true or false)
+    if colorable then
+        local c = panel.couleur.lieu.Lire() or { 1, 1, 1 }
+        panel.couleur.lieu.pastille:SetColorTexture(c[1], c[2], c[3], 1)
+        panel.couleur.lieuMot:SetText(place.couleur and "Couleur (à lui)" or "Couleur (héritée)")
+    end
 
     enterCaption:SetText(isPolygon and "À l'intérieur, on entre dans :" or "En entrant (côté vert), on arrive à :")
     leaveCaption:SetText(isPolygon and "En sortant, on arrive à :" or "En sortant (côté rouge), on arrive à :")
@@ -1929,6 +3038,26 @@ local function RefreshPassageEditor(zone, own)
     SetDropdownEnabled(enterPicker, own); SetDropdownEnabled(leavePicker, own)
     -- Périmètre : ce qu'on trouve en sortant dépend du périmètre voisin (frontière).
     leaveCaption:SetShown(not isPolygon); leavePicker:SetShown(not isPolygon)
+
+    -- La tranche d'altitude prend la place du lieu « en sortant », et ne sort
+    -- que pour un intérieur : une zone à ciel ouvert monte sans fin, exprès.
+    local lieuZone = sub.enterPlace and ZG:FindPlace(sub.enterPlace)
+    local interieur = isPolygon and lieuZone ~= nil
+        and (lieuZone.batiment == true or ZG:BatimentDe(lieuZone) ~= nil)
+    for _, w in pairs(panel.hauteur) do
+        if type(w) == "table" and w.SetShown then w:SetShown(interieur and true or false) end
+    end
+    if interieur then
+        panel.suppressEvents = true
+        panel.hauteur.bas:SetText(sub.bas and tostring(math.floor(sub.bas)) or "")
+        panel.hauteur.haut:SetText(sub.haut and tostring(math.floor(sub.haut)) or "")
+        panel.suppressEvents = false
+        panel.hauteur.bas:SetEnabled(own); panel.hauteur.haut:SetEnabled(own)
+        panel.hauteur.sol:SetShown(own)
+        panel.hauteur.titre:SetText(sub.z
+            and string.format("Intérieur : tranche d'altitude (yards), sol à %d", math.floor(sub.z))
+            or "|cffe6c94dIntérieur : altitude du sol inconnue|r")
+    end
 
     widthLabel:SetShown(not isPolygon); widthEB:SetShown(not isPolygon)
     sliderTrack:SetShown(not isPolygon); sliderHandle:SetShown(not isPolygon)
@@ -1939,11 +3068,23 @@ local function RefreshPassageEditor(zone, own)
     local editing = isPolygon and own and not sub.regionReady
     addPointBtn:Hide(); undoPointBtn:Hide(); clearPointsBtn:Hide(); borderBtn:Hide()
     traceBtn:SetShown(editing)
+    -- L'étage ne concerne qu'une PIÈCE : un lieu à ciel ouvert n'en a pas, et
+    -- le bâtiment lui-même les porte tous.
+    local piece = place ~= nil and ZG:BatimentDe(place) ~= nil and not ZG:EstBatiment(place)
+    panel.etage.mot:SetShown(piece)
+    panel.etage.champ:SetShown(piece)
+    if piece then
+        panel.suppressEvents = true
+        panel.etage.champ:SetText(tostring(ZG:GetNiveau(place)))
+        panel.suppressEvents = false
+        panel.etage.champ:SetEnabled(own)
+    end
     declareBorderBtn:SetShown(isPolygon and own and sub.points ~= nil and #sub.points >= 3)
     finishRegionBtn:SetShown(isPolygon and own)
-    -- Périmètre : place libre sous « Reprendre le tracé » ; passage droit : sous la largeur.
-    aurasBtn:SetShown(own)
-    Place(aurasBtn, radarRow, SIDE_X, isPolygon and 62 or 102)
+    -- Les auras d'une ZONE se règlent dans l'onglet Aura de son lieu ; il ne
+    -- reste ici que celles d'un passage droit, qui n'a pas de fiche à lui.
+    aurasBtn:SetShown(own and not isPolygon)
+    Place(aurasBtn, radarRow, SIDE_X, 102)
     local auraCount = sub.auras and #sub.auras or 0
     aurasBtn:SetText(auraCount > 0 and string.format("Auras imposées… (%d)", auraCount) or "Auras imposées…")
     -- Nommer un sommet : possible même périmètre fermé (la géométrie ne change pas).
@@ -1963,11 +3104,11 @@ local function RefreshPassageEditor(zone, own)
     if isPolygon then
         local n = sub.points and #sub.points or 0
         if sub.regionReady then
-            regionLabel:SetText(string.format("|cff66e673Périmètre fermé — %d points.|r", n))
-            finishRegionBtn:SetText("Modifier le périmètre")
+            regionLabel:SetText(string.format("|cff66e673Zone fermée — %d sommets.|r", n))
+            finishRegionBtn:SetText("Rouvrir la zone")
         else
-            regionLabel:SetText(string.format(n < 3 and "|cffe6c94d%d point(s) — il en faut au moins 3.|r" or "|cffe6c94d%d points — prêt à valider.|r", n))
-            finishRegionBtn:SetText("Valider le périmètre")
+            regionLabel:SetText(string.format(n < 3 and "|cffe6c94d%d sommet(s) — il en faut au moins 3.|r" or "|cffe6c94d%d sommets — prête à fermer.|r", n))
+            finishRegionBtn:SetText("Fermer la zone")
         end
     end
 
@@ -1987,9 +3128,19 @@ local function RefreshZoneForm()
     local country = ZG:GetCountry(zone.countryId)
     zoneCountry:SetText(country and country.name or "(Sans pays)")
     SetDropdownEnabled(zoneCountry, own)
-    local places, passages = ZG:GetPlaceList(zone.id), ZG:GetPassageList(zone.id)
-    zoneStatus:SetText(string.format("%s · %d lieu(x) · %d passage(s)",
-        own and "|cff66e673Vous êtes l'auteur|r" or ("Auteur : " .. zone.creator), #places, #passages))
+    -- L'onglet Lieux ne liste que les lieux : les portes se trouvent sous le
+    -- lieu qu'elles desservent, dans la liste de gauche.
+    local places = ZG:GetLieuList(zone.id)
+    local areas, portes = ZG:GetAreaList(zone.id), ZG:GetPorteList(zone.id)
+    zoneStatus:SetText(string.format("%s · %d lieu(x) · %d zone(s) · %d porte(s)",
+        own and "|cff66e673Vous êtes l'auteur|r" or ("Auteur : " .. zone.creator),
+        #places, #areas, #portes))
+
+    -- Les auras de la RÉGION se posent sur son contour : qui y entre les
+    -- reçoit, où qu'il soit dedans. Celles de ses lieux s'y ajoutent.
+    if panel.zoneTab == "aura" then
+        panel:RefreshAuras(own, zonePages.aura, ZG:GetRegionArea(zone.id), true)
+    end
 
     -- Lieux
     addPlaceBtn:SetShown(own)
@@ -1999,13 +3150,29 @@ local function RefreshZoneForm()
         b:SetShown(place ~= nil)
         if place then
             local count = #ZG:GetPlacePassages(place.id)
-            b:SetText(PlaceTitle(place, zone) .. string.format("   |cff888888· %d passage(s)|r", count))
+            b:SetText(PlaceTitle(place, zone) .. string.format("   |cff888888· %d accès|r", count))
             b:SetScript("OnClick", function() Select("place", place.id, zone.id) end)
         end
     end
     placesMore:SetText(#places > MAX_PLACE_ROWS and string.format("… et %d autre(s) : voir la liste à gauche.", #places - MAX_PLACE_ROWS) or "")
 
-    RefreshPassageEditor(zone, own)
+    -- La géométrie : l'onglet actif choisit la forme montrée. Hors de ces
+    -- deux onglets, l'éditeur ne s'affiche pas — il est peut-être parti dans
+    -- la fiche d'un lieu.
+    if panel.zoneTab == "doors" then
+        RefreshGeoEditor(zonePages.doors, "doors", own)
+    end
+
+    if panel.zoneTab == "carte" then
+        -- La vue se cadre sur la région, une fois par région : refaire le
+        -- cadrage à chaque rafraîchissement annulerait le zoom en cours.
+        if carte.map.cadree ~= panel.zoneId then
+            carte.map.cadree = panel.zoneId
+            carte.map:Fit()
+        end
+        carte.map:Draw()
+        panel:RefreshCarte()
+    end
 
     -- Bannière et découverte
     local theme = zone.themeId and ZG:GetTheme(zone.themeId)
@@ -2024,19 +3191,275 @@ end
 
 local placeForm = CreateFrame("Frame", nil, form)
 placeForm:SetAllPoints()
-local placeHeader = Label(placeForm, "", M, 4, FORM_W - 2 * M)
-local placeName = EditBox(placeForm, M, 24, FORM_W - 2 * M)
+local placeHeader = Label(placeForm, "", M, 4, FORM_W - 2 * M - 268)
+local placeName = EditBox(placeForm, M, 24, FORM_W - 2 * M - 268)
 placeName:SetScript("OnTextChanged", function(self)
     if panel.suppressEvents or panel.mode ~= "place" then return end
     ZG:RenamePlace(panel.placeId, self:GetText())
     panel:RefreshTree()
 end)
+-- Un lieu peut en contenir d'autres : une crypte sous son mausolée, un
+-- hameau dans sa forêt. Du rangement seulement — la géométrie n'en sait rien.
+Label(placeForm, "Dans", FORM_W - M - 252, 4, 252)
+local placeParent = Dropdown(placeForm, FORM_W - M - 252, 24, 252)
+placeParent.items = function()
+    local items = { { text = "(Directement dans la région)", value = "" } }
+    for _, autre in ipairs(ZG:GetLieuList(panel.zoneId)) do
+        -- Ni soi-même, ni ses propres descendants : ZG:SetPlaceParent les
+        -- refuserait, autant ne pas les proposer.
+        if autre.id ~= panel.placeId then
+            local boucle, courant, garde = false, autre, 0
+            while courant and courant.parent and garde < 32 do
+                if courant.parent == panel.placeId then boucle = true; break end
+                courant = ZG:FindPlace(courant.parent)
+                garde = garde + 1
+            end
+            if not boucle then items[#items + 1] = { text = autre.name, value = autre.id } end
+        end
+    end
+    return items
+end
+placeParent.onSelect = function(value)
+    ZG:SetPlaceParent(panel.placeId, value)
+    panel:RefreshAll()
+end
+-- L'ÉTAGE d'une pièce : 0 au rez, négatif dans les caves, de -8000 à 8000.
+-- Il ne sert qu'à l'affichage — on ne montre d'un bâtiment qu'un étage à la
+-- fois, sans quoi ses cloisons se superposeraient toutes sur le même plan.
+-- C'est la tranche d'altitude, elle, qui décide où l'on est vraiment.
+--
+-- Rangé sur `panel` : ce fichier vit au plafond des 200 variables locales.
+--
+-- Il vit dans la colonne de droite de l'onglet Zone, juste au-dessus de
+-- « Gérer les frontières » : coincé entre le nom du lieu et son rangement, il
+-- écrasait les deux (3 novembre 2026).
+panel.etage = {}
+panel.etage.mot = Caption(radarRow, "Étage", SIDE_X, 70, 50)
+panel.etage.champ = EditBox(radarRow, SIDE_X + 54, 62, 70, FIELD_H, 6)
+panel.etage.Poser = function()
+    if panel.suppressEvents or panel.mode ~= "place" then return end
+    ZG:SetNiveau(panel.placeId, panel.etage.champ:GetText())
+    panel:RefreshAll()
+end
+panel.etage.champ:SetScript("OnEnterPressed", panel.etage.Poser)
+panel.etage.champ:SetScript("OnEditFocusLost", panel.etage.Poser)
 local placeStatus = Caption(placeForm, "", M + 2, 70, FORM_W - 2 * M)
 
+-- L'onglet Zone : la zone de CE lieu se règle là où on règle le lieu. Il
+-- fallait sinon revenir sur la région, ouvrir ses passages et retrouver le
+-- bon dans une liste.
 local placePages, placeTabs, ShowPlaceTab = Tabs(placeForm,
-    { { "banner", "Bannière" }, { "effects", "Effets" }, { "arcanum", "Sort Arcanum" }, { "discovery", "Découverte" } },
+    { { "carte", "Carte" }, { "zone", "Zone" }, { "aura", "Aura" }, { "banner", "Bannière" },
+      { "effects", "Effets" }, { "arcanum", "Arcanum" }, { "discovery", "Découverte" } },
     function() return panel.placeTab end, function(key) panel.placeTab = key end)
 panel.placePages = placePages
+panel.placeTabs = placeTabs
+
+-- ── Onglet Carte d'un bâtiment ──────────────────────────────────────────
+-- Un bâtiment se tient comme une région : son empreinte au sol en guise de
+-- contour, ses pièces dedans, et les mêmes gestes pour poser leurs cloisons.
+-- L'onglet se cache pour un lieu ordinaire (voir Tabs).
+--
+-- Les réglages de hauteur vivent dans cette table mais se posent sur
+-- geoPage : ils appartiennent à l'onglet Zone, et une table de plus coûterait
+-- un local dont ce fichier n'a plus.
+-- Deux lignes au-dessus de la carte plutôt qu'une : l'empreinte se trace
+-- d'un côté, l'emplacement se pose de l'autre, et ils ne parlent pas du même
+-- endroit du monde. La carte descend d'autant et se raccourcit d'autant : ce
+-- qui vient dessous ne bouge pas.
+local bati = { page = placePages.carte, H = 392, Y = 48 }
+bati.map = ZG.CreateZoneMap(bati.page, FORM_W - 2 * M, bati.H, {
+    Batiment = function() return ZG:FindPlace(panel.placeId) end,
+    -- L'étage qu'on travaille : la carte ne montre que ses cloisons. Trois
+    -- niveaux posés sur le même plan ne se lisent plus, et on souderait au
+    -- hasard d'un étage à l'autre.
+    Etage = function() return panel.batiNiveau or 0 end,
+    OuvrirZone = function(sub)
+        local lieu = sub and sub.enterPlace and ZG:FindPlace(sub.enterPlace)
+        -- Le nom de l'empreinte, c'est le bâtiment lui-même : on y est déjà.
+        if lieu and lieu.id ~= panel.placeId then
+            panel.passageId = sub.id
+            panel.placeTab = "zone"
+            Select("place", lieu.id, lieu.zoneId)
+        end
+    end,
+    Change = function() Gestes.Dire(bati, bati.own) end,
+})
+Place(bati.map, bati.page, M, bati.Y)
+panel.batiMap = bati.map
+bati.contour = Button(bati.page, "Reprendre l'empreinte au sol", M, 0, 230)
+bati.contour:SetScript("OnClick", function()
+    local sub = ZG:GetBatimentArea(panel.placeId)
+    if sub then panel:EnterTrace(sub.id) end
+end)
+-- L'EMPLACEMENT : où le bâtiment se tient dans sa région, pour qui le regarde
+-- du dehors. Son intérieur, lui, est bâti où l'on veut sur la carte du monde
+-- — sous elle, le plus souvent, pour les images par seconde. Les deux n'ont
+-- aucune raison d'être au même endroit, et c'est tout l'objet de ce bouton.
+bati.poser = Button(bati.page, "Poser l'emplacement ici", M + 238, 0, 190)
+bati.poser:SetScript("OnClick", function()
+    if ZG:PoserEmplacementIci(panel.placeId) then panel:RefreshAll() end
+end)
+bati.oublier = Button(bati.page, "L'oublier", M + 436, 0, 90)
+bati.oublier:SetScript("OnClick", function()
+    if ZG:ClearEmplacement(panel.placeId) then panel:RefreshAll() end
+end)
+-- L'ÉTAGE qu'on travaille. Il ne crée rien : il choisit lequel des plans
+-- existants la carte montre. Pour en ouvrir un nouveau, on pose une pièce et
+-- on lui donne son niveau dans sa fiche.
+bati.etage = Dropdown(bati.page, M + 534, 0, 114)
+bati.etage.items = function()
+    local items = {}
+    for _, n in ipairs(ZG:GetNiveauxBatiment(panel.placeId)) do
+        items[#items + 1] = { text = "Étage " .. n, value = n }
+    end
+    return items
+end
+bati.etage.onSelect = function(value)
+    panel.batiNiveau = tonumber(value) or 0
+    bati.map.cadree = nil
+    panel:RefreshAll()
+end
+bati.mot = Caption(bati.page, "", M, 30, FORM_W - 2 * M)
+bati.hint = Caption(bati.page, "", M, 32 + 408 + 6, FORM_W - 2 * M)
+bati.hint:SetHeight(34); bati.hint:SetJustifyV("TOP")
+bati.repos = "Glissez un sommet pour le déplacer, clic droit sur une arête pour en ajouter un, clic droit dans le vide pour tout désélectionner. Le nom d'une pièce ouvre sa fiche.\nPour une cloison : cliquez autant de sommets d'une pièce que de sa voisine, puis « Les confondre »."
+bati.etranger = "Bâtiment d'un autre auteur : la carte se regarde, elle ne se modifie pas."
+Gestes.Poser(bati, bati.page, 32 + 408 + 44)
+panel.batiBoutons = { fit = bati.fit, weld = bati.weld, unweld = bati.unweld,
+                      clear = bati.clear, undo = bati.undo, hint = bati.hint,
+                      contour = bati.contour, poser = bati.poser, oublier = bati.oublier }
+
+function panel:RefreshBatiCarte(own)
+    bati.own = own
+    local empreinte = ZG:GetBatimentArea(panel.placeId)
+    local pieces = #ZG:GetPieceList(panel.placeId)
+    local lieu = ZG:FindPlace(panel.placeId)
+    -- L'étage retenu doit exister dans CE bâtiment : en changeant de fiche on
+    -- retomberait sinon sur un plan vide sans comprendre pourquoi.
+    local niveaux = ZG:GetNiveauxBatiment(panel.placeId)
+    local connu = false
+    for _, n in ipairs(niveaux) do if n == panel.batiNiveau then connu = true end end
+    if not connu then
+        panel.batiNiveau = niveaux[1] or 0
+        for _, n in ipairs(niveaux) do if n == 0 then panel.batiNiveau = 0 end end
+    end
+    bati.etage:SetText("Étage " .. panel.batiNiveau)
+    bati.etage:SetShown(#niveaux > 1)
+    bati.contour:SetShown(own and empreinte ~= nil)
+    bati.poser:SetShown(own)
+    bati.oublier:SetShown(own and lieu ~= nil and lieu.emplacement ~= nil)
+    if empreinte then
+        local n = #(empreinte.points or {})
+        -- L'emplacement se dit ici aussi : c'est la seule page où l'on voie
+        -- d'un coup ce que le bâtiment occupe ET où il se montre.
+        local pose = lieu and lieu.emplacement
+        bati.mot:SetText(string.format("Empreinte : %d sommet(s)%s · %s%s · %s",
+            n, empreinte.regionReady and ", fermée" or ", |cffe6c94dpas encore fermée|r",
+            pieces > 0 and (pieces .. " pièce(s)") or "aucune pièce",
+            (empreinte.bas or empreinte.haut)
+                and string.format(" · %d yd sous, %d yd sur le sol", empreinte.bas or 0, empreinte.haut or 0)
+                or " · |cffe6c94dhauteur infinie : ce n'est pas encore un intérieur|r",
+            pose and string.format("emplacement posé (%d, %d)", pose.x, pose.y)
+                 or "|cffe6c94dpas d'emplacement : c'est l'empreinte qui fait le point sur la carte|r"))
+    else
+        bati.mot:SetText("")
+    end
+    if bati.map.cadree ~= panel.placeId .. "/" .. panel.batiNiveau then
+        bati.map.cadree = panel.placeId .. "/" .. panel.batiNiveau
+        bati.map:Fit()
+    end
+    bati.map:Draw()
+    Gestes.Dire(bati, own)
+end
+
+-- ── Onglet Aura du lieu ─────────────────────────────────────────────────
+-- Les auras imposées vivaient sur la ZONE, derrière un bouton de l'éditeur de
+-- géométrie : on ne les trouvait qu'en passant par la région. Elles se posent
+-- en entrant dans un LIEU — c'est donc dans sa fiche qu'elles se règlent.
+--
+-- La liste et le retrait sont ici ; l'ajout garde sa fenêtre
+-- (ZoneGateAuraManager), qui montre à côté les auras d'Epsilon Aura
+-- Manager. Une seconde écriture de ce panneau ne vaudrait pas son entretien.
+-- La page déménage entre l'onglet Aura d'un LIEU et celui d'une RÉGION, comme
+-- l'éditeur de géométrie : une région impose ses auras à qui entre dans son
+-- contour, un lieu aux siennes, et c'est le même réglage. Deux copies auraient
+-- fini par diverger.
+local aura = { page = CreateFrame("Frame", nil, placeForm), lignes = {}, MAX = 8 }
+aura.page:SetAllPoints(placePages.aura)
+aura.page:Hide()
+aura.mot = Caption(aura.page, "", M, 0, FORM_W - 2 * M)
+aura.mot:SetHeight(32)
+aura.vide = Caption(aura.page, "", M, 44, FORM_W - 2 * M)
+aura.vide:SetHeight(40)
+for i = 1, aura.MAX do
+    local y = 44 + (i - 1) * 32
+    local ligne = Caption(aura.page, "", M + 4, y + 8, FORM_W - 2 * M - 130)
+    UI.ApplyBodyText(ligne)
+    local retirer = Button(aura.page, "Retirer", FORM_W - M - 110, y, 110, 26)
+    ligne:Hide(); retirer:Hide()
+    aura.lignes[i] = { texte = ligne, retirer = retirer }
+end
+aura.ajouter = Button(aura.page, "Ajouter une aura…", M, 44 + aura.MAX * 32 + 12, 260)
+aura.ajouter:SetScript("OnClick", function()
+    -- La fenêtre d'auras travaille sur panel.passageId : on la pointe sur la
+    -- zone visée avant de l'ouvrir.
+    if not aura.sub then return end
+    panel.passageId = aura.sub.id
+    panel:OpenPassageAuras()
+end)
+panel.auraPage = aura
+
+-- `page` : l'onglet qui l'accueille. `sub` : la zone dont on règle les auras —
+-- celle d'un lieu, ou le contour d'une région. `pourRegion` ne change que les
+-- phrases : le réglage est le même.
+function panel:RefreshAuras(own, page, sub, pourRegion)
+    aura.page:SetParent(page)
+    aura.page:ClearAllPoints()
+    aura.page:SetAllPoints(page)
+    aura.page:Show()
+    aura.sub = sub
+    aura.mot:SetText(pourRegion
+        and "Tant qu'un joueur se trouve dans le contour de cette région, ces auras lui sont posées, et reposées si elles disparaissent. Celles de ses lieux s'y ajoutent."
+        or "Tant qu'un joueur se trouve dans la zone de ce lieu, ces auras lui sont posées, et reposées si elles disparaissent. Elles sont retirées dès qu'il en sort.")
+    local liste = sub and ZG:GetPassageAuras(sub.id) or {}
+    aura.ajouter:SetShown(own and sub ~= nil)
+    for i, ligne in ipairs(aura.lignes) do
+        local entry = own and liste[i] or nil
+        ligne.texte:SetShown(entry ~= nil)
+        ligne.retirer:SetShown(entry ~= nil)
+        if entry then
+            local nom, _, icone = GetSpellInfo(entry.id)
+            ligne.texte:SetText(string.format("|T%s:16|t %s  |cff888888%d|r",
+                icone or 136243, nom or "Sort inconnu", entry.id))
+            ligne.retirer:SetScript("OnClick", function()
+                ZG:RemovePassageAura(sub.id, entry.id)
+                panel:RefreshForm()
+            end)
+        end
+    end
+    local trop = #liste - aura.MAX
+    if not own then
+        aura.vide:SetText("D'un autre auteur : ses auras ne se modifient pas d'ici.")
+    elseif not sub then
+        aura.vide:SetText(pourRegion
+            and "Cette région n'a pas de contour.\nDessinez-le dans l'onglet Carte : sans étendue, il n'y a nulle part où imposer une aura."
+            or "Ce lieu n'a pas de zone.\nDessinez-la dans l'onglet Zone : les auras se posent en y entrant.")
+    elseif #liste == 0 then
+        aura.vide:SetText("Aucune aura imposée.")
+    else
+        aura.vide:SetText(trop > 0 and string.format("… et %d autre(s) : voir « Ajouter une aura… ».", trop) or "")
+    end
+    aura.vide:ClearAllPoints()
+    aura.vide:SetPoint("TOPLEFT", aura.page, "TOPLEFT", M,
+        -(44 + math.min(#liste, aura.MAX) * 32 + (#liste > 0 and 8 or 0)))
+end
+
+-- Gardé sous son ancien nom : le banc l'appelle.
+function panel:RefreshPlaceAuras(own)
+    local zones = ZG:GetPlaceAreas(panel.placeId)
+    panel:RefreshAuras(own, placePages.aura, zones[1] and zones[1].sub, false)
+end
 
 -- Bannière
 local bannerPage = placePages.banner
@@ -2144,15 +3567,33 @@ Caption(discoveryPage, "Le nom de la région et celui du lieu se révèlent sép
 local function RefreshPlaceForm()
     local place, zone = ZG:FindPlace(panel.placeId)
     local own = zone.creator == MyName()
-    placeHeader:SetText("LIEU · " .. ZoneTitle(zone))
+    placeHeader:SetText((ZG:EstPorte(place) and "PORTE · "
+        or (ZG:EstBatiment(place) and "BÂTIMENT · " or "LIEU · ")) .. ZoneTitle(zone))
     panel.suppressEvents = true
     placeName:SetText(PlaceTitle(place, zone))
     panel.suppressEvents = false
     placeName:SetEnabled(own)
     local links = ZG:GetPlacePassages(place.id)
-    placeStatus:SetText(string.format("%s · atteint par %d passage(s)%s",
+    local dedans = #ZG:GetChildPlaces(zone.id, place.id)
+    placeStatus:SetText(string.format("%s · atteint par %d accès%s%s",
         own and "|cff66e673Vous êtes l'auteur|r" or ("Auteur : " .. zone.creator), #links,
+        dedans > 0 and string.format(" · contient %d lieu(x)", dedans) or "",
         ZG:IsInPlace(place.id) and " · |cff66e673vous y êtes|r" or ""))
+
+    local parent = place.parent and ZG:FindPlace(place.parent)
+    placeParent:SetText(parent and parent.name or "(Directement dans la région)")
+    SetDropdownEnabled(placeParent, own)
+
+    -- Seul un bâtiment a une carte : celle de ses pièces.
+    local batiment = ZG:EstBatiment(place)
+    placeTabs.carte.cache = not batiment
+    if panel.placeTab == "carte" and not batiment then panel.placeTab = "zone" end
+
+    -- L'onglet Zone emprunte l'éditeur de géométrie de la région, limité aux
+    -- zones qui mènent ICI.
+    if panel.placeTab == "zone" then RefreshGeoEditor(placePages.zone, "place", own) end
+    if panel.placeTab == "aura" then panel:RefreshPlaceAuras(own) end
+    if panel.placeTab == "carte" then panel:RefreshBatiCarte(own) end
 
     local theme = place.themeId and ZG:GetTheme(place.themeId)
     placeTheme:SetText(theme and theme.name or "(Bannière de la région)")
@@ -2164,7 +3605,7 @@ local function RefreshPlaceForm()
             line:SetText(string.format("%s  |cff888888(%s) — %s|r", link.sub.name or "", ZoneTitle(link.zone),
                 link.which == "enter" and "en entrant" or "en sortant"))
         else
-            line:SetText(i == 1 and "Aucun pour l'instant : choisissez ce lieu dans l'onglet Passages de la région." or "")
+            line:SetText(i == 1 and "Aucun pour l'instant : dessinez une zone autour, ou posez un passage qui mène ici." or "")
         end
     end
     placeDelete:SetShown(own)
@@ -2206,7 +3647,10 @@ end
 
 function panel:RefreshForm()
     countryForm:Hide(); zoneForm:Hide(); placeForm:Hide(); placeholder:Hide()
-    if self.mode == "country" and ZG:GetCountry(self.countryId) then
+    panel.cont.form:Hide()
+    if self.mode == "continent" and ZG:GetContinent(self.continentId) then
+        self:RefreshContinentForm(); panel.cont.form:Show()
+    elseif self.mode == "country" and ZG:GetCountry(self.countryId) then
         RefreshCountryForm(); countryForm:Show()
     elseif self.mode == "zone" and ZG:GetZone(self.zoneId) then
         RefreshZoneForm(); zoneForm:Show()
@@ -2218,6 +3662,7 @@ function panel:RefreshForm()
 end
 
 function panel:RefreshAll()
+    if self.mode == "continent" and not ZG:GetContinent(self.continentId) then self.mode = nil end
     if self.mode == "country" and not ZG:GetCountry(self.countryId) then self.mode = nil end
     if self.mode == "zone" and not ZG:GetZone(self.zoneId) then self.mode = nil end
     if self.mode == "place" then
@@ -2240,3 +3685,4 @@ table.insert(UISpecialFrames, "ZoneGateRegionDelete")
 table.insert(UISpecialFrames, "ZoneGateBorderPick")
 table.insert(UISpecialFrames, "ZoneGateBorderDeclare")
 panel:RefreshForm()
+

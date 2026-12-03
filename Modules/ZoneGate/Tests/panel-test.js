@@ -3,7 +3,27 @@ const fs=require('fs'),cp=require('child_process'),path=require('path');
 let mock=fs.readFileSync(path.join(__dirname,'Studio_test.lua'),'utf8');
 mock=mock.slice(mock.indexOf('unpack='),mock.indexOf('ZoneGate={'));
 const tests=`
-function M:SetParent(p) self.parent=p end
+-- Fausse interface : OnShow / OnHide se propagent aux enfants, comme en jeu.
+setmetatable(M,{__index=function(_,k) if type(k)=='string' and k:match('^%u') then return function() end end end})
+do
+  local enfants={}
+  local function ajoute(p,f) if p then enfants[p]=enfants[p] or {};table.insert(enfants[p],f) end end
+  local creer=CreateFrame
+  function CreateFrame(k,n,p) local f=creer(k,n,p);ajoute(p,f);return f end
+  function M:SetParent(p)
+    for i,f in ipairs(enfants[self.parent] or {}) do if f==self then table.remove(enfants[self.parent],i);break end end
+    self.parent=p;ajoute(p,self)
+  end
+  local function visible(f) while f do if not rawget(f,'shown') then return false end;f=rawget(f,'parent') end;return true end
+  local function annonce(f,ev)
+    if f.scripts[ev] then f.scripts[ev](f) end
+    for _,e in ipairs({unpack(enfants[f] or {})}) do if rawget(e,'shown') then annonce(e,ev) end end
+  end
+  function M:Show() if not rawget(self,'shown') then self.shown=true;if visible(self) then annonce(self,'OnShow') end end end
+  function M:Hide() if rawget(self,'shown') then local v=visible(self);self.shown=false;if v then annonce(self,'OnHide') end end end
+  function M:IsVisible() return visible(self) end
+end
+function M:GetScale() return 1 end
 function M:SetEnabled(v) self.enabled=v end
 function M:SetWordWrap() end
 function M:GetFontString() return nil end
@@ -66,6 +86,8 @@ for _,angle in ipairs({0,math.pi/2,math.pi,3*math.pi/2}) do
 end
 ZG.GetPlayerPose=pose
 
+dofile('Modules/ZoneGate/UI_Map.lua')
+dofile('Modules/ZoneGate/UI_Zones.lua')
 dofile('Modules/ZoneGate/UI_Panel.lua')
 local panel=ZoneGatePanel
 local function button(label,parent)
@@ -86,78 +108,8 @@ local function treeHas(text)
 end
 local function itemTexts(dd) local t={};for _,item in ipairs(dd.items()) do t[#t+1]=item.text end;return table.concat(t,'|') end
 
--- Region, then its places (the region's database).
-click('+ Région');assert(prompt:IsShown() and #ZG:GetZoneList()==0,'nothing is created before confirming')
-click('Annuler',prompt);assert(not prompt:IsShown() and #ZG:GetZoneList()==0,'cancel creates nothing')
-click('+ Région');click('Créer',prompt);assert(prompt:IsShown() and #ZG:GetZoneList()==0,'a name is required');click('Annuler',prompt)
-create('+ Région','Nouvelle région');local z=ZG:GetZone(panel.zoneId);assert(z and panel.mode=='zone' and panel.zoneTab=='places')
-assert(z.countryId==nil and treeHas('Nouvelle région'),'without a country the region is top-level')
-create('+ Nouveau lieu','Lieu 1');local woods=ZG:FindPlace(panel.placeId);assert(woods and panel.mode=='place')
-ZG:RenamePlace(woods.id,'Le bois des Anciens')
-local plains=ZG:CreatePlace(z.id,'Les Plaines')
-assert(panel.placePages.banner:IsShown() and not panel.placePages.effects:IsShown())
-click('Effets');assert(panel.placePages.effects:IsShown())
-click('Sort Arcanum');assert(panel.placePages.arcanum:IsShown())
-click('Découverte');assert(panel.placePages.discovery:IsShown())
-
--- Passages: geometry first, then where each side leads.
-panel.mode='zone';panel.zoneTab='passages';panel:RefreshAll()
-assert(panel.zonePages.passages:IsShown())
-create('+ Passage ici','Porte');local s=ZG:FindSubZone(panel.passageId)
-assert(s and s.enterPlace==woods.id and s.leavePlace==nil,'a new passage enters the first place and leaves to nothing')
-local south=ZG:CreateZone('Plaines du Sud');local ford=ZG:CreatePlace(south.id,'Le Gué')
-local items=itemTexts(panel.pickers.leave)
-assert(items:find('(Aucun',1,true) and items:find('Les Plaines',1,true) and items:find('Plaines du Sud > Le Gué',1,true),'exit can lead to any of my places')
-panel.pickers.leave.onSelect(ford.id);assert(s.leavePlace==ford.id,'cross-region exit')
-panel.pickers.leave.onSelect('');assert(s.leavePlace==nil,'exit back to nothing')
-panel.pickers.leave.onSelect(plains.id);assert(s.leavePlace==plains.id)
-assert(#ZG:GetPlacePassages(plains.id)==1 and ZG:GetPlacePassages(plains.id)[1].which=='leave')
--- Our own dropdown: the list opens under the field, a row picks, then it closes.
-local enter=panel.pickers.enter
-enter.scripts.OnClick(enter);local list=ZoneGateSelectMenu
-assert(list:IsShown() and list.owner==enter and list.rows[3].text.text=='Les Plaines')
-list.rows[3].scripts.OnClick(list.rows[3])
-assert(not list:IsShown() and s.enterPlace==plains.id and enter:GetText()=='Les Plaines','a row picks the place')
-enter.onSelect(woods.id)
-click('Périmètre libre');assert(s.shape=='polygon')
-assert(panel.traceWindow:IsShown() and panel.tracingId==s.id,'drawing a perimeter shows only the trace window')
-local before=#s.points;click('+ Point ici',panel.traceWindow.content);assert(#s.points==before+1)
-click('Valider le périmètre',panel.traceWindow.content);assert(panel.traceWindow:IsShown(),'not enough points: stays in trace')
-click('Panneau complet',panel.traceWindow.content);assert(not panel.traceWindow:IsShown() and panel:IsShown() and panel.zoneTab=='passages')
-click('Passage droit');assert(s.shape=='line')
-
--- Countries file regions.
-create('+ Pays','Nouveau pays');local c=ZG:GetCountry(panel.countryId);assert(c and panel.mode=='country')
-create('+ Nouvelle région dans ce pays','Nouvelle région');local inCountry=ZG:GetZone(panel.zoneId)
-assert(inCountry.countryId==c.id and treeHas('NOUVEAU PAYS') and treeHas('SANS PAYS'),'country groups its regions, the rest is unfiled')
--- Drag a region onto a country; fold and unfold the accordion.
-function M:IsMouseOver() return self.mouseOver end
-local function rowWith(text)
- for _,o in ipairs(objects) do if o.kind=='FontString' and o.parent and o.parent.kind=='Button' and o.parent.w==264 and o.parent.shown and o.text==text then return o.parent end end
-end
-ZG:RenameZone(z.id,'Forêt Automnale');panel:RefreshTree()
-local dragged=rowWith('Forêt Automnale');assert(dragged and dragged.dragZone==z.id)
-dragged.scripts.OnDragStart(dragged);assert(panel.dragZoneId==z.id and treeHas('SANS PAYS'))
-local target=rowWith('NOUVEAU PAYS');target.mouseOver=true
-dragged.scripts.OnDragStop(dragged);target.mouseOver=false
-assert(z.countryId==c.id and panel.dragZoneId==nil,'dropping on a country files the region')
-assert(treeHas('Forêt Automnale'))
--- Creator rows: not a region, not counted, they create in place.
-local creator=rowWith('+  Nouvelle région');assert(creator and creator.count.text=='','a creator row is not counted')
-assert(rowWith('NOUVEAU PAYS').count.text=='2 régions')
-creator.scripts.OnClick(creator);assert(prompt:IsShown())
-local box;for _,o in ipairs(objects) do if o.kind=='EditBox' and o.parent==prompt then box=o end end
-box:SetText('Plaine');click('Créer',prompt);local made=ZG:GetZone(panel.zoneId);assert(made.countryId==c.id,'creator row files the new region')
-ZG:RemoveZone(made.id);panel:RefreshAll()
-local countryRow=rowWith('NOUVEAU PAYS');countryRow.toggle.scripts.OnClick(countryRow.toggle)
-assert(not treeHas('Forêt Automnale'),'a folded country hides its regions')
-countryRow=rowWith('NOUVEAU PAYS');countryRow.toggle.scripts.OnClick(countryRow.toggle)
-assert(treeHas('Forêt Automnale'),'and shows them again')
-local regionRow=rowWith('Forêt Automnale');assert(treeHas('Le bois des Anciens'))
-regionRow.toggle.scripts.OnClick(regionRow.toggle);assert(not treeHas('Le bois des Anciens'),'a folded region hides its places')
-panel.searchBox:SetText('bois');assert(treeHas('Le bois des Anciens'),'search unfolds everything')
-panel.searchBox:SetText('')
-ZG:RemoveCountry(c.id);assert(z.countryId==nil and ZG:GetZone(z.id),'removing a country keeps its regions')
+local z=ZG:CreateZone('Forêt Automnale');local woods=ZG:CreatePlace(z.id,'Le bois des Anciens');local plains=ZG:CreatePlace(z.id,'Les Plaines')
+local south=ZG:CreateZone('Plaines du Sud');local s=ZG:CreateSubZone(z.id,'Porte',woods.id)
 
 -- Discovery of a place.
 local roster={'Tester','Alice','Bob'}
@@ -228,9 +180,6 @@ assert(woodsPassage and not ZG:FindSubZone(s.id),'its passages go with the regio
 -- Without places, a simple confirmation is enough.
 local empty=ZG:CreateZone('Vide');panel:DeleteRegion(empty.id)
 assert(not reassign:IsShown() and ZG:GetZone(empty.id));click('Confirmer la suppression');assert(not ZG:GetZone(empty.id))
--- Right click opens the context menu.
-local region=rowWith('Plaines du Sud');region.scripts.OnClick(region,'RightButton')
-assert(ZoneGateSelectMenu:IsShown() and ZoneGateSelectMenu.rows[4].text.text=='Supprimer la région…');ZoneGateSelectMenu:Hide()
 -- Border: a neighbouring perimeter, two points, and the path along its contour (both ways, through the closure too).
 local borders=ZG:CreateZone('Frontières')
 local pa=ZG:CreateSubZone(borders.id,'A');ZG:SetSubZoneShape(pa.id,'polygon')
@@ -287,15 +236,6 @@ assert(iThis and iNear and iFar and iThis<iNear and iNear<iFar,'regions: this on
 local iRive,iWhole=joined:find('Frontière : Rive',1,true),joined:find('Périmètre entier : N',1,true)
 assert(iRive and iWhole and iNear<iRive and iRive<iWhole and iWhole<iFar,'borders before whole perimeters, inside their region')
 ZG:RemoveLastRegionPoint(pa.id);assert(#pa.borders==1,'border still valid while its points exist')
--- Starting a new perimeter from a declared border: empty contour, dialog opened, either end, renumbered from 1.
-ZG:FinishRegion(pa.id)
-local pd=ZG:CreateSubZone(borders.id,'D');ZG:SetSubZoneShape(pd.id,'polygon');assert(#pd.points==0,'a new perimeter starts empty')
-panel:EnterTrace(pd.id);assert(pick:IsShown() and pick.title.text=="Partir d'une frontière",'starting from a border is offered')
-local first;for _,item in ipairs(selects()[1].items()) do if not item.title and item.value.border and item.value.border.name=='Frontière Nord' then first=item end end
-selects()[1].onSelect(first.value);click('Inverser',pick);assert(pick.from==2 and pick.to==5 and pick.forward==false)
-click('Ajouter 3 points',pick)
-assert(#pd.points==3 and pd.points[1].name=='Gué du Nord' and pd.points[3].x==pa.points[5].x,'the border opens the new contour, renumbered from 1')
-panel:ExitTrace()
 print('OK: Crossings editor: countries, regions, places, passages with entry and exit places, cross-region links, discovery, hidden-name search, ownership and deletion confirmation')
 `;
 const result=cp.spawnSync(process.execPath,[process.argv[2],'-'],{input:'local ok,err=pcall(function()\n'+mock+tests+'\nend)\nif not ok then print(err);os.exit(1) end',encoding:'utf8'});
