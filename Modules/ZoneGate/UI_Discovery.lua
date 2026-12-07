@@ -361,7 +361,7 @@ local function Build()
         else
             local n=ZG.PendingGrants and ZG:PendingGrants() or 0
             win.status:SetText(string.format(learn and "|cff66e673%d nom(s) appris.|r" or "|cff66e673%d nom(s) oublié(s).|r",sent)
-                ..(n>0 and string.format("  |cff888888Envoi en cours : environ %d s.|r",math.ceil(n*.2)) or ""))
+                ..(n>0 and string.format("  |cff888888Envoi en cours : environ %d s.|r",n) or ""))
         end
         if win.onChanged then win.onChanged() end
     end

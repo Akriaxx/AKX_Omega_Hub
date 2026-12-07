@@ -92,6 +92,8 @@ etape('univers',function()
 end)
 etape('synchronisation complete',function()
   function strsplit(sep,s) local t={};for v in (s..sep):gmatch('(.-)'..sep) do t[#t+1]=v end;return unpack(t) end
+  -- L'auteur a appris la foret a Tester (en minuscules, comme tape a la main).
+  ZG:FindPlace(foret.id).grantedTo={tester=true}
   local fil=ZG.PackState();assert(fil:match('^AUTEUR:Tester:Tester\n'),'le profil en tete')
   -- Recu d'un autre joueur : on rejoue le meme etat sous son profil a lui.
   fil=fil:gsub('^AUTEUR:[^\n]*','AUTEUR:Distant@Remote:Distant')
@@ -102,27 +104,53 @@ etape('synchronisation complete',function()
   local tour=0;for _,p in pairs(ZG:GetZone(zone.id).places) do if p.batiment then tour=tour+1 end end;assert(tour==1,'batiment')
   assert(next(ZoneGateDB.univers),'univers recu')
 end)
+etape('la liste de l auteur fait foi, et la carte montre ce qu on sait',function()
+  local recue=ZG:FindPlace(foret.id);assert(recue.listeConnaissances and ZG:GetZone(zone.id).listeConnaissances,'les listes voyagent')
+  assert(ZG:KnowsPlaceName(recue),'appris par la liste, sans message')
+  assert(not ZG:HasLearnedZoneName(zone.id),'la region ne lui a pas ete apprise')
+  ZG:MarkLearnedZoneName(zone.id);assert(not ZG:HasLearnedZoneName(zone.id),'une copie locale ne contredit pas la liste')
+  ZG:ForgetLearnedZoneName(zone.id)
+  local state=ZG:PreparerBrouillard(1);assert(state and state.ready)
+  assert(ZG:EstVu(1,30,30),'le lieu connu s ouvre dans le brouillard')
+  assert(not ZG:EstVu(1,120,120),'le reste de la region reste dans le brouillard')
+end)
 etape('les noms des autres restent masques',function()
+  ZG:GetZone(zone.id).listeConnaissances=nil -- auteur plus ancien : pas de liste
   assert(not ZG:HasLearnedZoneName(zone.id));ZG:MarkLearnedZoneName(zone.id);assert(ZG:HasLearnedZoneName(zone.id));ZG:ForgetLearnedZoneName(zone.id);assert(not ZG:HasLearnedZoneName(zone.id))
   assert(ZG:HasLearnedCountryName(pays.id),'les noms de pays restent visibles')
 end)
-etape('connaissances envoyees malgre le debit du jeu',function()
-  -- Le jeu accepte trois messages, puis refuse (code 3) jusqu'au prochain tour.
-  local recus,credit={},3
-  C_ChatInfo={SendAddonMessage=function(_,payload,canal,cible)
-    if credit<=0 then return 3 end;credit=credit-1;recus[#recus+1]=payload..'>'..tostring(cible);return 0 end}
-  local creer,frames=CreateFrame,{};CreateFrame=function(...) local f=creer(...);frames[#frames+1]=f;return f end
+etape('connaissances : un petit paquet a part, qui fait foi',function()
+  local minuteries={};C_Timer={After=function(_,fn) minuteries[#minuteries+1]=fn end}
   local z=ZG:CreateZone('Secrete');local lieux={}
   for i=1,4 do lieux[i]=ZG:CreatePlace(z.id,'Lieu '..i) end
   assert(ZG:SendZoneGrant(z.id,'Alice') and ZG:SendZoneGrant(z.id,'Bob'))
-  for i=1,4 do assert(ZG:SendPlaceGrant(lieux[i].id,'Alice')) end
-  CreateFrame=creer
-  assert(#recus==0,'rien ne part dans la meme image')
-  local pompe;for _,f in ipairs(frames) do if f.scripts and f.scripts.OnUpdate then pompe=f end end
-  assert(pompe,'une file d envoi');for _=1,200 do if credit==0 then credit=3 end;if pompe.scripts.OnUpdate then pompe.scripts.OnUpdate(pompe,.5) end end
-  assert(#recus==6,'chaque nom arrive, refus compris : '..#recus)
-  assert(recus[1]=='G|Z|'..z.id..'|Alice>Alice' and ZG:PendingGrants()==0)
-  C_ChatInfo=nil
+  for i=1,3 do assert(ZG:SendPlaceGrant(lieux[i].id,'Tester')) end
+  assert(#minuteries==1,'une seule diffusion pour toute la serie : '..#minuteries)
+  local k=ZG.PackKnowledge()
+  assert(k:match('^AUTEUR:Tester:Tester\nV:%x+:%d+\n'),'en-tete et empreinte : '..k)
+  assert(k:find('\nN:Alice:',1,true) and k:find('\nN:Bob:',1,true) and k:find('\nN:Tester:',1,true),'une ligne par joueur')
+  assert(not k:find(z.id,1,true),'aucun identifiant ne voyage')
+  local n=tonumber(k:match('\nV:%x+:(%d+)'));local masque=k:match('\nN:Alice:([^\n]*)')
+  assert(#masque==math.ceil(n/6),'six lieux par caractere : '..#masque..' pour '..n)
+  assert(#k<200,'un seul message : '..#k)
+  -- Chez un joueur : le meme paquet, venu d'un autre auteur qui a les memes lieux.
+  for _,zz in pairs(ZoneGateDB.zones) do if zz.creator=='Tester' then zz.creator='Mj@Ailleurs' end end
+  lieux[4].grantedTo={Tester=true} -- une ancienne copie, que l'auteur ne confirme pas
+  local recu=(k:gsub('^AUTEUR:[^\n]*','AUTEUR:Mj@Ailleurs:Mj'))
+  assert(ZG.ApplyKnowledge(recu,'Ailleurs'),'meme liste, meme empreinte')
+  assert(ZG:KnowsPlaceName(lieux[1]) and ZG:KnowsPlaceName(lieux[3]),'appris par le masque')
+  assert(not ZG:KnowsPlaceName(lieux[4]),'ce que la fiche de l auteur ne dit pas n est pas su')
+  assert(not ZG:HasLearnedZoneName(z.id) and z.grantedTo.Alice and z.grantedTo.Bob,'la region n a ete apprise qu a Alice et Bob')
+  -- Un lieu de plus chez le joueur : les numeros ne correspondent plus, le paquet est ignore.
+  z.places.intrus={id='intrus',zoneId=z.id,name='Intrus',aliases={}}
+  lieux[1].grantedTo={}
+  assert(not ZG.ApplyKnowledge(recu,'Ailleurs') and not ZG:KnowsPlaceName(lieux[1]),'empreinte differente : rien n est lu')
+  z.places.intrus=nil
+  -- Faire oublier : le paquet suivant n'a plus la ligne.
+  assert(ZG.ApplyKnowledge((recu:gsub('\nN:[^\n]*','')),'Ailleurs') and not ZG:KnowsPlaceName(lieux[3]),'oublie')
+  -- Jamais un de mes profils, d'ou qu'il vienne.
+  assert(not ZG.ApplyKnowledge('AUTEUR:Tester:Tester\nV:0:0','Pirate'))
+  for _,zz in pairs(ZoneGateDB.zones) do if zz.creator=='Mj@Ailleurs' then zz.creator='Tester' end end  C_Timer=nil
 end)
 etape('profils d auteur',function()
   ZoneGateCharDB.profil=nil;local cle,nom=ZG:ProfilActif();assert(cle=='Tester' and nom=='Tester','profil repris au nom du personnage')

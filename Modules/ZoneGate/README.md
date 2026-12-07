@@ -2,6 +2,11 @@
 
 Ouvrir `/crossings` (les anciennes commandes `/oche` et `/ocheck` restent valables). Les identifiants internes `ZoneGate` et le préfixe réseau restent inchangés.
 
+## Version 1.10.1 : la liste de l'auteur fait foi
+
+- **Connaissances** : l'auteur diffuse avec ses cartes la liste de qui connaît chaque région et chaque lieu. Reçue, elle fait foi : le joueur voit exactement ce que la fiche Connaissances de l'auteur indique, même s'il était déconnecté ou si des messages ont été perdus. Les cartes d'un auteur plus ancien gardent l'ancien fonctionnement.
+- **Carte et brouillard** : un lieu dont on connaît le nom s'ouvre dans le brouillard, sans avoir à y marcher. Le reste de la région reste caché.
+- **Réseau allégé** : le jeu ne laisse passer qu'environ un message d'extension par seconde. Les connaissances partent donc dans un petit paquet à part, prioritaire, sans aucun identifiant : les régions et lieux de l'auteur sont numérotés de la même façon des deux côtés, et chaque joueur tient en une ligne (son nom, puis un bit par région ou lieu, six par caractère). Une empreinte de la liste garantit que les numéros correspondent ; sinon le paquet est ignoré et l'état complet, qui porte les mêmes listes, fait foi, une seule fois par série d'envois (plus un message par nom). Les cartes ne sont plus diffusées en triple (groupe, guilde, canal) mais sur le seul canal global, et un joueur qui se connecte est servi par une diffusion commune au lieu d'un envoi complet chuchoté à chacun. Une diffusion identique déjà en route n'est plus recommencée.
 ## Version 1.10.0 : profils d'auteur
 
 Les cartes (régions, pays, continents, univers, thèmes) appartiennent désormais à un **profil**, plus à un personnage. Le bouton **Profil** en haut à gauche du panneau permet de choisir son profil, d'en créer, de le renommer ou de le supprimer.

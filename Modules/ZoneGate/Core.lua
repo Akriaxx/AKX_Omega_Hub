@@ -2791,8 +2791,36 @@ local SavoirPourEcrire = Savoir
 
 local function Mien(item) return item ~= nil and item.creator == Auteur() end
 
+-- La liste de l'auteur (7 décembre 2026). L'auteur tient, sur chaque région
+-- et chaque lieu, la liste des joueurs à qui il en a appris le nom
+-- (grantedTo), et la diffuse avec ses cartes (voir PackState). Reçue,
+-- elle fait FOI : le joueur sait exactement ce que la fiche de l'auteur dit
+-- qu'il sait. Avant, chaque nom voyageait seul dans un message que le jeu
+-- pouvait jeter, et la copie locale du joueur divergeait de la liste de
+-- l'auteur, dans les deux sens. Une carte venue d'un auteur plus ancien n'a
+-- pas de liste (listeConnaissances absent) : on retombe sur ce qui a été
+-- appris par message, comme avant.
+local function Accorde(item)
+    local liste = item and item.grantedTo
+    if not liste then return false end
+    local moi = MyName()
+    if liste[moi] then return true end
+    moi = moi:lower()
+    for nom in pairs(liste) do
+        if type(nom) == "string" and nom:lower() == moi then return true end
+    end
+    return false
+end
+
 local function Sait(champ, id)
-    if champ == "learnedZones" and Mien(ZG:GetZone(id)) then return true end
+    if champ == "learnedZones" then
+        local zone = ZG:GetZone(id)
+        if Mien(zone) then return true end
+        if zone and zone.listeConnaissances then return Accorde(zone) end
+    elseif champ == "learnedSubZones" then
+        local place = ZG:FindPlace(id)
+        if place and place.listeConnaissances then return Accorde(place) end
+    end
     if champ == "learnedCountries" and Mien(ZG:GetCountry(id)) then return true end
     if champ == "learnedContinents" and Mien(ZG:GetContinent(id)) then return true end
     local connus = Savoir()[champ]
@@ -2804,6 +2832,7 @@ local function ApprendreNom(champ, id)
     local c = SavoirPourEcrire()
     c[champ] = c[champ] or {}
     c[champ][id] = true
+    ZG:SavoirChange()
 end
 
 -- Connaissance du NOM DE LA ZONE, indépendante de celle de la Sous-zone.
@@ -2861,6 +2890,9 @@ end
 function ZG:KnowsPlaceName(place)
     if place and Mien(ZG:GetZone(place.zoneId)) then return true end
     if not place then return false end
+    -- La liste de l'auteur fait foi, anciens ids compris : ce qu'on aurait
+    -- appris sous un alias ne la contredit pas.
+    if place.listeConnaissances then return MJVoitTout() or Accorde(place) end
     if ZG:HasLearnedSubZoneName(place.id) then return true end
     for alias in pairs(place.aliases or {}) do
         if ZG:HasLearnedSubZoneName(alias) then return true end
@@ -3131,8 +3163,69 @@ local function Prepare(grille)
     end)
     return state
 end
+-- Un lieu dont on connaît le nom se voit sur la carte (7 décembre 2026) :
+-- le MJ qui l'apprend à un joueur lui montre où il est, sans qu'il ait à y
+-- marcher. Son étendue s'ouvre dans le brouillard, ligne par ligne, comme
+-- un pas ouvre un disque. Ouvert une fois, il le reste, comme ce qu'on a
+-- parcouru ; une étendue redessinée par l'auteur s'ouvre à nouveau.
+local function Polygone(state, pts)
+    local bas, haut = math.huge, -math.huge
+    for _, p in ipairs(pts) do bas = math.min(bas, p.y); haut = math.max(haut, p.y) end
+    local n = #pts
+    for ligne = math.floor(bas), math.floor(haut) do
+        local yc, xs = ligne + .5, {}
+        for i = 1, n do
+            local a, b = pts[i], pts[i % n + 1]
+            if (a.y <= yc and b.y > yc) or (b.y <= yc and a.y > yc) then
+                xs[#xs + 1] = a.x + (yc - a.y) / (b.y - a.y) * (b.x - a.x)
+            end
+        end
+        table.sort(xs)
+        for i = 1, #xs - 1, 2 do RevealRow(state, ligne, xs[i], xs[i + 1]) end
+    end
+end
+
+local function Empreinte(sub)
+    local p1 = sub.points[1]
+    return string.format("%d:%.1f:%.1f", #sub.points, p1.x, p1.y)
+end
+
+local dejaDevoile = {}   -- [mapID] = révision du savoir déjà appliquée
+local function DevoilerLieuxConnus(mapID, state)
+    if not state or ZG:VoitTout() then return end
+    local revision = ZG.revisionSavoir or 0
+    if dejaDevoile[mapID] == revision then return end
+    dejaDevoile[mapID] = revision
+    local p = SavoirPourEcrire()
+    p.lieuxDevoiles = p.lieuxDevoiles or {}
+    for _, zone in pairs(EnsureDB().zones) do
+        for _, place in pairs(zone.places or {}) do
+            if not place.pourRegion and ZG:KnowsPlaceName(place) then
+                for _, entry in ipairs(ZG:GetPlaceAreas(place.id)) do
+                    local sub = entry.sub
+                    if sub.mapID == mapID and sub.regionReady and sub.points and #sub.points >= 3 then
+                        local empreinte = Empreinte(sub)
+                        if p.lieuxDevoiles[sub.id] ~= empreinte then
+                            Polygone(state, sub.points)
+                            p.lieuxDevoiles[sub.id] = empreinte
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+-- À appeler quand ce que le joueur sait change : la carte réouvre alors
+-- les lieux connus (voir DevoilerLieuxConnus).
+function ZG:SavoirChange()
+    ZG.revisionSavoir = (ZG.revisionSavoir or 0) + 1
+end
+
 function ZG:PreparerBrouillard(mapID)
-    return Prepare(Brouillard(mapID,true))
+    local state = Prepare(Brouillard(mapID,true))
+    DevoilerLieuxConnus(mapID, state)
+    return state
 end
 -- Travail limité en lignes ET en temps, indépendant du nombre de pas sauvegardés.
 function ZG:AvancerMigrationBrouillard(limite)
@@ -3183,6 +3276,7 @@ function ZG:OublierBrouillard(mapID)
     local p = SavoirPourEcrire()
     if not p.brouillard then return end
     if mapID then p.brouillard[mapID] = nil else p.brouillard = {} end
+    p.lieuxDevoiles = nil; ZG:SavoirChange()
 end
 
 -- Oublier TOUT : le brouillard et les noms appris. Sert à éprouver la
@@ -3196,6 +3290,7 @@ function ZG:OublierDecouvertes()
         for _ in pairs(grille) do cases = cases + 1 end
     end
     p.brouillard = {}
+    p.lieuxDevoiles = nil; ZG:SavoirChange()
     p.learnedZones, p.learnedSubZones, p.learnedCountries = {}, {}, {}
     p.playerKnowledge=nil
     p.receivedKnowledge=nil
@@ -3921,6 +4016,26 @@ end
 -- enregistrement. Les thèmes d'abord : purement informatif pour l'ordre de
 -- lecture (ResolveTheme ne résout qu'au moment du franchissement, donc
 -- l'ordre d'arrivée des lignes n'a pas d'incidence réelle).
+-- Les joueurs d'une liste grantedTo, triés, séparés par des virgules (un
+-- nom de personnage n'en porte jamais).
+local function PackNoms(liste)
+    local noms = {}
+    for nom, oui in pairs(liste or {}) do
+        if oui and type(nom) == "string" and nom ~= "" then noms[#noms + 1] = Enc(nom):gsub(",", "") end
+    end
+    table.sort(noms)
+    return table.concat(noms, ",")
+end
+
+-- Absent (auteur plus ancien) : pas de liste, nil. Présent, même vide : la
+-- liste fait foi.
+local function UnpackNoms(champ)
+    if champ == nil then return nil end
+    local liste = {}
+    for nom in champ:gmatch("[^,]+") do liste[nom] = true end
+    return liste
+end
+
 local function PackState()
     local me = Auteur()
     local db = EnsureDB()
@@ -3978,7 +4093,9 @@ local function PackState()
             -- La couleur en queue : un auteur plus ancien ne l'envoie pas, et
             -- la région reprend alors la teinte tirée de son identifiant.
             table.insert(lines, table.concat({ "ZONE", Enc(zid), Enc(zone.name), Enc(zone.themeId or ""), Enc(zone.countryId or ""),
-                zone.couleur and PackColor(zone.couleur) or "" }, SEP))
+                zone.couleur and PackColor(zone.couleur) or "",
+                -- Qui sait le nom, en queue : voir Accorde.
+                PackNoms(zone.grantedTo) }, SEP))
             for pid, place in pairs(zone.places) do
                 local aliases = {}
                 for alias in pairs(place.aliases or {}) do aliases[#aliases + 1] = Enc(alias) end
@@ -4004,6 +4121,7 @@ local function PackState()
                     -- d'une pièce, même règle : absent, c'est le rez.
                     PackEmplacement(place.emplacement),
                     place.niveau or "",
+                    PackNoms(place.grantedTo),
                 }, SEP))
             end
             for sid, sub in pairs(zone.subZones) do
@@ -4098,6 +4216,8 @@ local function ApplyStateLine(line, sender)
             zone.themeId = (themeId and themeId ~= "") and themeId or nil
             zone.countryId = (countryId and countryId ~= "") and countryId or nil
             zone.couleur = (fields[6] and fields[6] ~= "") and UnpackColor(fields[6]) or nil
+            zone.grantedTo = UnpackNoms(fields[7])
+            zone.listeConnaissances = zone.grantedTo ~= nil or nil
             zone.subZones = zone.subZones or {}
             zone.places = zone.places or {}
         end
@@ -4121,6 +4241,9 @@ local function ApplyStateLine(line, sender)
             place.emplacement = UnpackEmplacement(fields[20])
             local niveau = tonumber(fields[21])
             place.niveau = (niveau and niveau ~= 0) and math.floor(niveau) or nil
+            local noms = UnpackNoms(fields[22])
+            place.grantedTo = noms or place.grantedTo
+            place.listeConnaissances = noms ~= nil or nil
             zone.places[id] = place
         end
     elseif tag == "PASS" then
@@ -4217,6 +4340,8 @@ local function ApplyState(payload, sender)
     for line in payload:gmatch("[^\n]+") do
         ApplyStateLine(line, sender)
     end
+    -- Les listes de l'auteur viennent peut-être de changer (voir Accorde).
+    ZG:SavoirChange()
     if ZoneGatePanel and ZoneGatePanel.RefreshAll then
         ZoneGatePanel:RefreshAll()
     end
@@ -4259,73 +4384,204 @@ local function PumpSend(_, elapsed)
     end
 end
 
-local function QueueSend(channel, target, packets)
-    local key = channel .. ":" .. tostring(target or "")
+-- Une seule voie de diffusion (7 décembre 2026). Chaque client rejoint le
+-- canal global : y diffuser touche déjà le groupe et la guilde. Diffuser
+-- aussi sur ces deux-là triplait chaque envoi, alors que le jeu ne laisse
+-- passer qu'un message d'extension par seconde environ, après une rafale
+-- d'une dizaine. Groupe et guilde ne servent que si le canal manque.
+local function CanauxDiffusion()
+    local chanId = EnsureBroadcastChannel()
+    if chanId then return { { channel = "CHANNEL", target = chanId } } end
+    local list = {}
+    local group = GroupChat()
+    if group then list[#list + 1] = { channel = group } end
+    if IsInGuild and IsInGuild() then list[#list + 1] = { channel = "GUILD" } end
+    return list
+end
+
+-- kind : "Z" (l'état des cartes) ou "K" (les connaissances). Un envoi du même
+-- genre encore en attente pour le même destinataire est remplacé, SAUF s'il
+-- porte exactement le même contenu : il continue là où il en est, au lieu
+-- de repartir du premier morceau. Les connaissances passent devant : elles
+-- tiennent en quelques messages, l'état en compte des centaines.
+local function QueueSend(channel, target, packets, kind, payload)
+    kind = kind or "Z"
+    local key = kind .. ":" .. channel .. ":" .. tostring(target or "")
     for i, job in ipairs(sendQueue) do
-        if job.key == key then table.remove(sendQueue, i); break end
+        if job.key == key then
+            if payload and job.payload == payload then return end
+            table.remove(sendQueue, i); break
+        end
     end
-    sendQueue[#sendQueue + 1] = { key = key, channel = channel, target = target, packets = packets, part = 1, failures = 0 }
+    local job = { key = key, channel = channel, target = target, packets = packets, part = 1, failures = 0, payload = payload }
+    table.insert(sendQueue, kind == "K" and 1 or #sendQueue + 1, job)
     sendFrame = sendFrame or CreateFrame("Frame")
     sendFrame:SetScript("OnUpdate", PumpSend)
 end
 
--- File des connaissances (7 décembre 2026). Avant, chaque nom partait d'un
--- coup sur le chuchotement ET tous les canaux : apprendre une région et ses
--- lieux à trois joueurs faisait des dizaines de messages dans la même
--- image, que le jeu jetait au-delà de la dizaine. Et le refus, un code
--- numérique, passait pour un succès : le nom était noté « connu » chez
--- l'auteur sans jamais avoir été reçu. Ici, un message à la fois, réessayé
--- tant que le jeu le refuse. Pas de remplacement comme pour l'état : chaque
--- nom compte.
-local grantQueue, grantFrame, grantWait = {}, nil, 0
-
-local function PumpGrants(_, elapsed)
-    grantWait = grantWait - elapsed
-    if grantWait > 0 then return end
-    local job = grantQueue[1]
-    if not job then grantFrame:SetScript("OnUpdate", nil); return end
-    if Sent(SendAddon(job.payload, job.channel, job.target)) then
-        table.remove(grantQueue, 1); grantWait = SEND_INTERVAL
-    else
-        job.failures, grantWait = job.failures + 1, SEND_RETRY
-        if job.failures >= 20 then table.remove(grantQueue, 1) end
-    end
-end
-
--- Au joueur visé en chuchotement, et sur le canal global en secours (le
--- chuchotement seul n'est pas fiable) : deux messages, plus quatre.
-local function QueueGrant(payload, targetName)
-    local function add(channel, target)
-        grantQueue[#grantQueue + 1] = { payload = payload, channel = channel, target = target, failures = 0 }
-    end
-    add("WHISPER", targetName)
-    local chanId = EnsureBroadcastChannel()
-    if chanId then add("CHANNEL", chanId)
-    else
-        local group = GroupChat()
-        if group then add(group) end
-    end
-    grantFrame = grantFrame or CreateFrame("Frame")
-    grantFrame:SetScript("OnUpdate", PumpGrants)
-    return true
-end
-
-function ZG:PendingGrants() return #grantQueue end
-
-local function SendChunkedState(channel, target)
-    if not channel then return end
-    local payload = PackState()
-    if payload == "" then return end
-
+local function SendChunked(kind, payload, channel, target)
+    if not channel or not payload or payload == "" then return end
     stateMsgSeq = stateMsgSeq + 1
     local msgId = stateMsgSeq
     local total = math.max(1, math.ceil(#payload / CHUNK_SIZE))
     local packets = {}
     for i = 1, total do
         local chunk = payload:sub((i - 1) * CHUNK_SIZE + 1, i * CHUNK_SIZE)
-        packets[i] = string.format("Z|%d|%d|%d|%s", msgId, i, total, chunk)
+        packets[i] = string.format("%s|%d|%d|%d|%s", kind, msgId, i, total, chunk)
     end
-    QueueSend(channel, target, packets)
+    QueueSend(channel, target, packets, kind, payload)
+end
+
+local function SendChunkedState(channel, target)
+    SendChunked("Z", PackState(), channel, target)
+end
+
+-- ── Connaissances : un masque de bits par joueur ───────────────────────────
+-- Les listes « qui sait quoi » de l'auteur (voir Accorde), sans géométrie
+-- et sans identifiants. Le joueur a déjà reçu les régions et les lieux de
+-- l'auteur : les deux côtés peuvent donc les NUMÉROTER de la même façon
+-- (triés par identifiant). Chaque joueur qui sait quelque chose tient alors
+-- en une ligne : son nom, puis un bit par région ou lieu, six bits par
+-- caractère. Cinquante lieux, c'est neuf caractères par joueur.
+--
+-- Une empreinte de la liste numérotée accompagne le paquet. Un joueur qui
+-- n'a pas exactement les mêmes lieux (un état pas encore reçu, un lieu
+-- ajouté depuis) l'ignore plutôt que de lire un bit pour un autre : il
+-- attend l'état complet, qui porte les mêmes listes en clair.
+--
+--   AUTEUR:<clé>:<nom du profil>
+--   V:<empreinte>:<nombre>
+--   N:<joueur>:<masque>
+local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+-- Les régions et lieux d'un auteur, dans l'ordre que les deux côtés
+-- retrouvent, et leur empreinte.
+local function Numerotation(cle)
+    local elements = {}
+    for zid, zone in pairs(EnsureDB().zones) do
+        if zone.creator == cle then
+            elements[#elements + 1] = { id = "Z" .. zid, item = zone }
+            for pid, place in pairs(zone.places or {}) do
+                elements[#elements + 1] = { id = "S" .. pid, item = place }
+            end
+        end
+    end
+    table.sort(elements, function(a, b) return a.id < b.id end)
+    -- Somme polynomiale, exacte en nombres flottants (reste sous 2^53).
+    local h = 0
+    for _, e in ipairs(elements) do
+        for i = 1, #e.id do h = (h * 31 + e.id:byte(i)) % 2147483647 end
+        h = (h * 31 + 10) % 2147483647
+    end
+    return elements, string.format("%x", h)
+end
+
+local function Masque(bits, n)
+    local out = {}
+    for debut = 1, n, 6 do
+        local v = 0
+        for k = 0, 5 do
+            if bits[debut + k] then v = v + 2 ^ k end
+        end
+        out[#out + 1] = B64:sub(v + 1, v + 1)
+    end
+    return table.concat(out)
+end
+
+local function LireMasque(masque, n)
+    local bits = {}
+    for c = 1, #masque do
+        local v = (B64:find(masque:sub(c, c), 1, true) or 1) - 1
+        for k = 0, 5 do
+            local i = (c - 1) * 6 + k + 1
+            if i <= n and v % 2 == 1 then bits[i] = true end
+            v = math.floor(v / 2)
+        end
+    end
+    return bits
+end
+
+local function PackKnowledge()
+    local me = Auteur()
+    if me == "" then return "" end
+    local elements, empreinte = Numerotation(me)
+    if #elements == 0 then return "" end
+    local parJoueur = {}
+    for i, e in ipairs(elements) do
+        for nom, oui in pairs(e.item.grantedTo or {}) do
+            if oui and type(nom) == "string" and nom ~= "" then
+                nom = Enc(nom)
+                parJoueur[nom] = parJoueur[nom] or {}
+                parJoueur[nom][i] = true
+            end
+        end
+    end
+    local _, nomProfil = ZG:ProfilActif()
+    local lines = {
+        table.concat({ "AUTEUR", Enc(me), Enc(nomProfil) }, SEP),
+        table.concat({ "V", empreinte, #elements }, SEP),
+    }
+    local noms = {}
+    for nom in pairs(parJoueur) do noms[#noms + 1] = nom end
+    table.sort(noms)
+    for _, nom in ipairs(noms) do
+        lines[#lines + 1] = table.concat({ "N", nom, Masque(parJoueur[nom], #elements) }, SEP)
+    end
+    return table.concat(lines, "\n")
+end
+
+local function ApplyKnowledge(payload, sender)
+    local db = EnsureDB()
+    local cle = payload:match("^AUTEUR" .. SEP .. "([^" .. SEP .. "\n]+)")
+    cle = (cle and cle ~= "") and cle or sender
+    if db.profils and db.profils[cle] then return false end
+    local empreinte, n = payload:match("\nV" .. SEP .. "(%x+)" .. SEP .. "(%d+)")
+    n = tonumber(n)
+    local elements, locale = Numerotation(cle)
+    if not n or n ~= #elements or empreinte ~= locale then return false end
+    for _, e in ipairs(elements) do e.item.grantedTo, e.item.listeConnaissances = {}, true end
+    for nom, masque in payload:gmatch("\nN" .. SEP .. "([^" .. SEP .. "\n]+)" .. SEP .. "([^\n]*)") do
+        for i in pairs(LireMasque(masque, n)) do elements[i].item.grantedTo[nom] = true end
+    end
+    ZG:SavoirChange()
+    if ZoneGatePanel and ZoneGatePanel.RefreshAll then ZoneGatePanel:RefreshAll() end
+    return true
+end
+ZG.PackKnowledge, ZG.ApplyKnowledge = PackKnowledge, ApplyKnowledge
+
+local knowledgeAt
+function ZG:ScheduleKnowledge(delay)
+    local first = knowledgeAt == nil
+    knowledgeAt = GetTime() + (delay or 1)
+    if not first then return end
+    C_Timer.After(delay or 1, function()
+        local function tick()
+            if GetTime() < knowledgeAt then C_Timer.After(knowledgeAt - GetTime(), tick); return end
+            knowledgeAt = nil
+            local payload = PackKnowledge()
+            for _, ct in ipairs(CanauxDiffusion()) do SendChunked("K", payload, ct.channel, ct.target) end
+        end
+        tick()
+    end)
+end
+
+-- Apprendre ou faire oublier ne coûte plus un message par nom : la fiche de
+-- l'auteur change, et une seule diffusion des connaissances suit la série.
+-- Les clients plus anciens ne la comprennent pas : ils doivent se mettre à
+-- jour (ils gardent ce qu'ils avaient appris).
+local function QueueGrant()
+    ZG:ScheduleKnowledge(1)
+    return true
+end
+
+-- Messages encore à envoyer, connaissances d'abord, pour dire combien de
+-- temps attendre (un par seconde environ).
+function ZG:PendingGrants()
+    local n = 0
+    for _, job in ipairs(sendQueue) do
+        if job.key:sub(1, 1) == "K" then n = n + #job.packets - job.part + 1 end
+    end
+    return n
 end
 
 -- Diffusion débouncée (0.45s) pour ne pas spammer le groupe pendant qu'on
@@ -4345,23 +4601,26 @@ function ZG:ScheduleBroadcast(delay)
         if GetTime() >= broadcastAt then
             self:SetScript("OnUpdate", nil)
             pendingBroadcast = false
-            for _, ct in ipairs(BroadcastChannels()) do
+            local knowledge = PackKnowledge()
+            for _, ct in ipairs(CanauxDiffusion()) do
+                SendChunked("K", knowledge, ct.channel, ct.target)
                 SendChunkedState(ct.channel, ct.target)
             end
         end
     end)
 end
 
-local incomingBuffers = {}   -- [sender] = { msgId, total, chunks, count }
+local incomingBuffers = {}   -- [genre .. expéditeur] = { msgId, total, chunks, count }
 
-local function HandleStateChunk(sender, msgIdStr, indexStr, totalStr, chunk)
+local function HandleChunk(kind, sender, msgIdStr, indexStr, totalStr, chunk)
     local msgId, index, total = tonumber(msgIdStr), tonumber(indexStr), tonumber(totalStr)
     if not (msgId and index and total) then return end
 
-    local buf = incomingBuffers[sender]
+    local cle = kind .. sender
+    local buf = incomingBuffers[cle]
     if not buf or buf.msgId ~= msgId then
         buf = { msgId = msgId, total = total, chunks = {}, count = 0 }
-        incomingBuffers[sender] = buf
+        incomingBuffers[cle] = buf
     end
     if buf.chunks[index] == nil then
         buf.chunks[index] = chunk or ""
@@ -4370,19 +4629,21 @@ local function HandleStateChunk(sender, msgIdStr, indexStr, totalStr, chunk)
     if buf.count >= buf.total then
         local parts = {}
         for i = 1, buf.total do parts[i] = buf.chunks[i] or "" end
-        incomingBuffers[sender] = nil
-        ApplyState(table.concat(parts), sender)
+        incomingBuffers[cle] = nil
+        if kind == "K" then ApplyKnowledge(table.concat(parts), sender)
+        else ApplyState(table.concat(parts), sender) end
     end
 end
 
--- Un client qui vient d'ouvrir le panneau demande le rattrapage ; on lui
--- répond directement en WHISPER (pas de rediffusion groupe, pour ne pas
--- spammer toute la table à chaque demande).
+-- Un client qui vient d'ouvrir le panneau demande le rattrapage. On répond
+-- par UNE diffusion sur le canal, un peu retardée : plusieurs joueurs qui
+-- arrivent ensemble sont servis par le même envoi, au lieu d'un état
+-- complet chuchoté à chacun. Une diffusion identique déjà en route n'est
+-- pas recommencée (voir QueueSend).
 local function HandleSyncRequest(sender)
     if not sender or sender == MyName() then return end
-    SendChunkedState("WHISPER", sender)
+    ZG:ScheduleBroadcast(2)
 end
-
 function ZG:RequestSync()
     for _, ct in ipairs(BroadcastChannels()) do
         SendAddon("SYNC", ct.channel, ct.target)
@@ -4398,18 +4659,15 @@ end
 
 -- Octroi manuel : le créateur débloque, INDÉPENDAMMENT, le nom de la Zone
 -- ou le nom d'une Sous-zone pour un joueur précis (voir ResolveBannerText
--- pour les 4 combinaisons résultantes). Envoyé en whisper direct + repli
--- groupe/guilde (le whisper seul n'est pas fiable à 100%). La liste "qui a appris quoi" est
--- tenue localement chez le créateur (pas diffusée) : elle n'a de sens que
--- pour lui, et n'a pas besoin d'un aller-retour réseau pour exister — ces
--- fonctions l'enregistrent au moment de l'envoi. Protocole : "G|<scope>|<id>|<cible>"
--- avec scope = "Z" (nom de zone) ou "S" (nom de sous-zone).
+-- pour les 4 combinaisons résultantes). La liste "qui a appris quoi"
+-- (grantedTo) est tenue chez l'auteur et diffusée en un petit paquet
+-- (voir PackKnowledge) : c'est elle qui fait foi chez les joueurs. Les
+-- messages "G|..." et "U|..." d'un auteur plus ancien restent compris.
 function ZG:SendZoneGrant(zoneId, targetName)
     targetName = (targetName or ""):match("^%s*(.-)%s*$") or ""
     if targetName == "" or not zoneId or zoneId == "" then return false end
 
-    local payload = "G|Z|" .. Enc(zoneId) .. "|" .. Enc(targetName)
-    local sent = QueueGrant(payload, targetName)
+    local sent = QueueGrant()
 
     if sent then
         local zone = ZG:GetZone(zoneId)
@@ -4426,8 +4684,7 @@ function ZG:SendPlaceGrant(placeId, targetName)
     targetName = (targetName or ""):match("^%s*(.-)%s*$") or ""
     if targetName == "" or not placeId or placeId == "" then return false end
 
-    local payload = "G|S|" .. Enc(placeId) .. "|" .. Enc(targetName)
-    local sent = QueueGrant(payload, targetName)
+    local sent = QueueGrant()
 
     if sent then
         local place = ZG:FindPlace(placeId)
@@ -4471,8 +4728,7 @@ function ZG:RevokePlaceGrant(placeId, targetName)
 
     if place.grantedTo then place.grantedTo[StripRealm(targetName)] = nil end
 
-    local payload = "U|S|" .. Enc(placeId) .. "|" .. Enc(targetName)
-    return QueueGrant(payload, targetName)
+    return QueueGrant()
 end
 
 function ZG:RevokeZoneGrant(zoneId, targetName)
@@ -4481,8 +4737,7 @@ function ZG:RevokeZoneGrant(zoneId, targetName)
 
     if zone.grantedTo then zone.grantedTo[StripRealm(targetName)] = nil end
 
-    local payload = "U|Z|" .. Enc(zoneId) .. "|" .. Enc(targetName)
-    return QueueGrant(payload, targetName)
+    return QueueGrant()
 end
 
 function ZG:ForgetLearnedZoneName(zoneId)
@@ -4542,9 +4797,9 @@ netFrame:SetScript("OnEvent", function(_, event, prefix, payload, _, sender)
     end
 
     local tag, rest = payload:match("^(%a+)|(.*)$")
-    if tag == "Z" then
+    if tag == "Z" or tag == "K" then
         local msgId, index, total, chunk = rest:match("^(%d+)|(%d+)|(%d+)|(.*)$")
-        if msgId then HandleStateChunk(sender, msgId, index, total, chunk) end
+        if msgId then HandleChunk(tag, sender, msgId, index, total, chunk) end
     elseif tag == "G" then
         HandleGrant(rest)
     elseif tag == "U" then
