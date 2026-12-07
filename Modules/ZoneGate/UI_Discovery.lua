@@ -211,7 +211,7 @@ local function Build()
             seen[name]={name=name,group=group};list[#list+1]=seen[name]
         end
         for _,zone in ipairs(ZG:GetZoneList()) do
-            if zone.creator==Me() then
+            if ZG:EstMien(zone.creator) then
                 for name in pairs(zone.grantedTo or {}) do add(name) end
                 for _,place in ipairs(ZG:GetPlaceList(zone.id)) do for name in pairs(place.grantedTo or {}) do add(name) end end
             end
@@ -232,7 +232,7 @@ local function Build()
     function win:ItemEntries()
         local query=Trim(self.search:GetText()):lower()
         local zones={}
-        for _,zone in ipairs(ZG:GetZoneList()) do if zone.creator==Me() then zones[#zones+1]=zone end end
+        for _,zone in ipairs(ZG:GetZoneList()) do if ZG:EstMien(zone.creator) then zones[#zones+1]=zone end end
         local function countryName(zone) local c=ZG:GetCountry(zone.countryId);return c and c.name or "~" end
         table.sort(zones,function(a,b)
             local ca,cb=countryName(a),countryName(b)
@@ -282,7 +282,7 @@ local function Build()
         -- Combien de noms chaque joueur connaît dans mes régions.
         local counts={}
         for _,zone in ipairs(ZG:GetZoneList()) do
-            if zone.creator==Me() then
+            if ZG:EstMien(zone.creator) then
                 for name in pairs(zone.grantedTo or {}) do counts[name]=(counts[name] or 0)+1 end
                 for _,place in ipairs(ZG:GetPlaceList(zone.id)) do
                     for name in pairs(place.grantedTo or {}) do counts[name]=(counts[name] or 0)+1 end
@@ -340,8 +340,11 @@ local function Build()
             local item=scope=="Z" and ZG:GetZone(id) or ZG:FindPlace(id)
             if item then
                 for _,name in ipairs(selected) do
+                    -- « Apprendre » renvoie même ce qui est noté connu : la
+                    -- note peut dater d'un envoi que le jeu a jeté (voir
+                    -- QueueGrant), et le recevoir deux fois ne coûte rien.
                     local knows=item.grantedTo and item.grantedTo[name] and true or false
-                    if knows~=learn then
+                    if learn or knows then
                         local method=learn and (scope=="Z" and "SendZoneGrant" or "SendPlaceGrant") or (scope=="Z" and "RevokeZoneGrant" or "RevokePlaceGrant")
                         if ZG[method](ZG,id,name) then sent=sent+1 else failures=failures+1 end
                     end
@@ -356,7 +359,9 @@ local function Build()
         elseif sent==0 then
             win.status:SetText(learn and "Ces joueurs connaissaient déjà tous ces noms." or "Ces joueurs ne connaissaient aucun de ces noms.")
         else
-            win.status:SetText(string.format(learn and "|cff66e673%d nom(s) appris.|r" or "|cff66e673%d nom(s) oublié(s).|r",sent))
+            local n=ZG.PendingGrants and ZG:PendingGrants() or 0
+            win.status:SetText(string.format(learn and "|cff66e673%d nom(s) appris.|r" or "|cff66e673%d nom(s) oublié(s).|r",sent)
+                ..(n>0 and string.format("  |cff888888Envoi en cours : environ %d s.|r",math.ceil(n*.2)) or ""))
         end
         if win.onChanged then win.onChanged() end
     end

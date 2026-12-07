@@ -13,7 +13,7 @@ local zone={id='z',name='Z',creator='Tester',subZones={test=sub},places={}}
 local db={zones={z=zone},themes={},continents={},univers={},countries={}}
 ZoneGateDB=db
 local function EnsureDB() return db end
-local function MyName() return 'Tester' end
+local function MyName() return 'Tester' end local function Auteur() return MyName() end; if ZG and not ZG.ProfilActif then function ZG:ProfilActif() return MyName(),MyName() end end
 local function Enc(s) return (tostring(s or ''):gsub('[:\\n\\r]','_')) end
 local px,py,now=0,0,100
 local commands,has={},{}
@@ -63,7 +63,7 @@ local net=assert(load([==[
 local ZG=ZoneGate
 local SEP=":"
 local DEFAULT_WIDTH=6
-local function MyName() return "Tester" end
+local function MyName() return "Tester" end local function Auteur() return MyName() end; if ZG and not ZG.ProfilActif then function ZG:ProfilActif() return MyName(),MyName() end end
 local function EnsureDB() return ZoneGateDB end
 local function Enc(s) return (tostring(s or ""):gsub("[:\\n\\r]","_")) end
 local function NewPlace(id,zoneId,name) return {id=id,zoneId=zoneId,name=name,aliases={}} end

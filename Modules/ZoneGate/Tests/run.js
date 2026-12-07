@@ -6,12 +6,12 @@ const harness=fs.readFileSync(path.join(__dirname,'Studio_test.lua'),'utf8');
 const music=core.slice(core.indexOf('ZG.MusicDir ='),core.indexOf('-- Thème appliqué'));
 const setter=core.slice(core.indexOf('function ZG:SetThemeSound('),core.indexOf('-- Zone/Sous-zone → thème'));
 const themeSetters=core.slice(core.indexOf('function ZG:RenameTheme('),core.indexOf('-- Zone/Sous-zone → thème'));
-const soundSetup=`function InstallSoundLibrary() local ZG=ZoneGate;local function MyName() return "Tester" end\n${music}\n${setter}\nend\n`;
+const soundSetup=`function InstallSoundLibrary() local ZG=ZoneGate;local function MyName() return "Tester" end local function Auteur() return MyName() end; if ZG and not ZG.ProfilActif then function ZG:ProfilActif() return MyName(),MyName() end end\n${music}\n${setter}\nend\n`;
 const test=`
 local net=assert(load([==[
 local ZG=ZoneGate
 local SEP=":"
-local function MyName() return "Tester" end
+local function MyName() return "Tester" end local function Auteur() return MyName() end; if ZG and not ZG.ProfilActif then function ZG:ProfilActif() return MyName(),MyName() end end
 local function EnsureDB() return ZoneGateDB end
 local function Enc(s) return tostring(s or ""):gsub("[:\\n\\r]","_") end
 ${network}
@@ -24,7 +24,7 @@ ZoneGate.SepLabels={none="None",single="Single",double="Double"}
 ZoneGate.FrameLabels={none="None",box="Box",ornate="Ornate"}
 local own=ZoneGate:CreateStudioTheme(ZoneGate.StudioPresets[3])
 ZoneGateDB={zones={},countries={},continents={},univers={},themes={[own.id]=own}}
-local wire=net.pack()
+local wire=(net.pack():gsub("^AUTEUR:[^\\n]*\\n",""))
 ZoneGateDB={zones={},countries={},continents={},univers={},themes={}}
 net.apply(wire,"Remote")
 local received=ZoneGateDB.themes[own.id]
@@ -37,6 +37,6 @@ assert(received.creator=="Remote")
 print("OK: real network round-trip and legacy theme compatibility")
 `;
 const cli=process.argv[2];if(!cli)throw Error('Pass the Fengari CLI path');
-const draftSetup='function InstallThemeSetters() local ZG=ZoneGate; local function MyName() return "Tester" end\n'+themeSetters+'\nend\n';
+const draftSetup='function InstallThemeSetters() local ZG=ZoneGate; local function MyName() return "Tester" end local function Auteur() return MyName() end; if ZG and not ZG.ProfilActif then function ZG:ProfilActif() return MyName(),MyName() end end\n'+themeSetters+'\nend\n';
 const result=cp.spawnSync(process.execPath,[cli,'-'],{input:'local ok,err=pcall(function()\n'+soundSetup+draftSetup+harness+'\n'+test+'\nend)\nif not ok then print(err);os.exit(1) end',encoding:'utf8'});
 process.stdout.write(result.stdout||'');process.stderr.write(result.stderr||'');process.exit(result.status||0);

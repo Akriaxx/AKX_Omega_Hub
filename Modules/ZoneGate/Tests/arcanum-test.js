@@ -69,7 +69,7 @@ sky.arcToggle=false;walk(5);ZG:ArcSetActive('sky',false);assert(ZG.arc.sky.activ
 local net=assert(load([==[
 local ZG=ZoneGate
 local SEP=":"
-local function MyName() return "Tester" end
+local function MyName() return "Tester" end local function Auteur() return MyName() end; if ZG and not ZG.ProfilActif then function ZG:ProfilActif() return MyName(),MyName() end end
 local function EnsureDB() return ZoneGateDB end
 local function Enc(s) return (tostring(s or ""):gsub("[:\\n\\r]","_")) end
 local DEFAULT_WIDTH=6

@@ -59,6 +59,7 @@ function time() return 10 end
 local broadcasts=0
 ZoneGate={DefaultTheme={name="Défaut",font="cinzel",customFont="",titleSize=28,titleColor={1,1,1},subColor={1,1,1},sepColor={1,1,1,1},bgColor={0,0,0,.5},frameColor={1,1,1,1},frameStyle="none",sepStyle="none",fadeIn=.4,hold=2.5,fadeOut=.8,bgEnabled=false,outline=false,uppercase=false,letterSpacing=false,midSepEnabled=false,soundEnter="",soundExit="",design="classic",motion="fade",placement="top",bannerWidth=600},FontPaths={cinzel="test.ttf"},FontLabels={cinzel="Cinzel",frizqt="Friz"},FontOrder={"cinzel"}}
 local ZG=ZoneGate;local themes={};local count=0
+function ZG:Auteur() return "Tester" end
 function ZG:CreateTheme(name) count=count+1;local t=self.CopyTheme(self.DefaultTheme);t.id=tostring(count);t.creator="Tester";t.name=name;themes[t.id]=t;return t end
 function ZG:GetTheme(id) return themes[id] end
 function ZG:GetThemeList() local t={};for _,v in pairs(themes) do t[#t+1]=v end;return t end

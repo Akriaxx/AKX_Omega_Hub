@@ -10,7 +10,7 @@
 local ZG = ZoneGate.ThemeEditor or ZoneGate
 local UI = ZG.EditorUI or OS2.UI
 
-local function MyName() return UnitName("player") or "" end
+local function MyName() return ZoneGate:Auteur() end
 
 local PANEL_W = 640
 local PANEL_H = 700   -- assez haut pour le chemin de police perso + séparateur titre/sous-titre + cadre en plus

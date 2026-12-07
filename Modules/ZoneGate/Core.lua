@@ -280,6 +280,129 @@ local function EnsureCharDB()
     return ZoneGateCharDB
 end
 
+-- ── Profils d'auteur (7 décembre 2026) ──────────────────────────────────────
+-- Une carte (région, pays, continent, univers, thème) n'appartient plus à un
+-- personnage mais à un PROFIL, que chaque personnage choisit : tous ceux qui
+-- partagent un profil modifient et diffusent les mêmes cartes. Le champ
+-- `creator` porte désormais la CLÉ du profil.
+--
+-- Un personnage qui arrive sans profil reprend le sien, à son nom : la clé
+-- est alors son nom, et ce qu'il a créé avant, chez lui comme chez les
+-- autres, reste à lui sans rien convertir. Un profil créé ensuite a pour clé
+-- « Nom@Personnage » : un nom de personnage n'a jamais d'@, et deux joueurs
+-- ne fabriquent donc jamais la même clé.
+-- Sans EnsureDB : Auteur() est appelé à chaque test de propriété, souvent
+-- dans une boucle sur les régions, et EnsureDB les parcourt toutes.
+local function Profils()
+    ZoneGateDB = ZoneGateDB or {}
+    ZoneGateDB.profils = ZoneGateDB.profils or {}
+    return ZoneGateDB.profils
+end
+
+local function Auteur()
+    local moi = MyName()
+    if moi == "" then return "" end
+    ZoneGateCharDB = ZoneGateCharDB or {}
+    local char = ZoneGateCharDB
+    local profils = Profils()
+    local cle = char.profil
+    if cle and profils[cle] then return cle end
+    profils[moi] = profils[moi] or { nom = moi }
+    char.profil = moi
+    return moi
+end
+
+local function NombreCartes(cle)
+    local db, n = EnsureDB(), 0
+    for _, t in ipairs({ db.zones, db.themes, db.countries, db.continents, db.univers }) do
+        for _, e in pairs(t) do if e.creator == cle then n = n + 1 end end
+    end
+    return n
+end
+
+-- Ni séparateur du protocole, ni @ (réservé à la clé), ni blancs aux bords.
+local function NomDeProfil(nom)
+    nom = tostring(nom or ""):gsub("[:|@\n\r]", ""):match("^%s*(.-)%s*$")
+    return nom ~= "" and nom:sub(1, 40) or nil
+end
+
+function ZG:Auteur() return Auteur() end
+function ZG:EstMien(creator) return creator ~= nil and creator ~= "" and creator == Auteur() end
+
+-- Le nom à montrer pour l'auteur d'une carte : le nom du profil si on le
+-- connaît, sinon la clé (« Campagne@Lorkk » se lit « Campagne (Lorkk) »).
+function ZG:NomAuteur(creator)
+    if not creator then return "" end
+    local p = Profils()[creator]
+    if p and p.nom then return p.nom end
+    local recu = EnsureDB().nomsAuteurs
+    if recu and recu[creator] and recu[creator] ~= creator then
+        local perso = creator:match("@(.+)$")
+        return perso and (recu[creator] .. " (" .. perso .. ")") or recu[creator]
+    end
+    local nom, perso = creator:match("^(.-)@(.+)$")
+    if nom then return nom .. " (" .. perso .. ")" end
+    return creator
+end
+
+-- { {cle=, nom=, cartes=, actif=} } trié par nom.
+function ZG:GetProfils()
+    local actif, liste = Auteur(), {}
+    for cle, p in pairs(Profils()) do
+        liste[#liste + 1] = { cle = cle, nom = p.nom or cle, cartes = NombreCartes(cle), actif = cle == actif }
+    end
+    table.sort(liste, function(a, b) return a.nom:lower() < b.nom:lower() end)
+    return liste
+end
+
+function ZG:ProfilActif()
+    local cle = Auteur()
+    local p = Profils()[cle]
+    return cle, p and p.nom or cle
+end
+
+function ZG:UtiliserProfil(cle)
+    if not cle or not Profils()[cle] then return false end
+    EnsureCharDB().profil = cle
+    if ZoneGatePanel and ZoneGatePanel.RefreshAll then ZoneGatePanel:RefreshAll() end
+    -- Ce personnage diffuse désormais les cartes de ce profil.
+    if ZG.ScheduleBroadcast then ZG:ScheduleBroadcast(0) end
+    return true
+end
+
+function ZG:CreerProfil(nom)
+    nom = NomDeProfil(nom)
+    local moi = MyName()
+    if not nom or moi == "" then return nil end
+    local profils = Profils()
+    local cle = nom .. "@" .. moi
+    if profils[cle] then return nil end
+    profils[cle] = { nom = nom }
+    ZG:UtiliserProfil(cle)
+    return cle
+end
+
+-- Seul le nom affiché change : la clé, qui voyage avec les cartes, reste.
+function ZG:RenommerProfil(cle, nom)
+    nom = NomDeProfil(nom)
+    local p = Profils()[cle]
+    if not p or not nom then return false end
+    p.nom = nom
+    if ZoneGatePanel and ZoneGatePanel.RefreshAll then ZoneGatePanel:RefreshAll() end
+    return true
+end
+
+-- Un profil qui porte encore des cartes ne se supprime pas : ce serait les
+-- rendre orphelines, que plus personne ne peut modifier.
+function ZG:SupprimerProfil(cle)
+    local profils = Profils()
+    if not profils[cle] or NombreCartes(cle) > 0 then return false end
+    profils[cle] = nil
+    if EnsureCharDB().profil == cle then EnsureCharDB().profil = nil; Auteur() end
+    if ZoneGatePanel and ZoneGatePanel.RefreshAll then ZoneGatePanel:RefreshAll() end
+    return true
+end
+
 -- ── Position / facing joueur ───────────────────────────────────────────────
 
 -- Renvoie x, y, facing (radians), instanceID, z — ou rien si indisponible.
@@ -353,7 +476,7 @@ function ZG:CreateContinent(name)
     if name == "" then name = "Nouveau continent" end
     local db = EnsureDB()
     local id = NewId("ct_")
-    db.continents[id] = { id = id, name = name, creator = MyName() }
+    db.continents[id] = { id = id, name = name, creator = Auteur() }
     ZG:ScheduleBroadcast()
     return db.continents[id]
 end
@@ -371,7 +494,7 @@ end
 
 function ZG:RenameContinent(id, name)
     local continent = ZG:GetContinent(id)
-    if not continent or continent.creator ~= MyName() then return end
+    if not continent or continent.creator ~= Auteur() then return end
     continent.name = name or ""
     ZG:ScheduleBroadcast()
 end
@@ -381,10 +504,10 @@ end
 function ZG:RemoveContinent(id)
     local db = EnsureDB()
     local continent = db.continents[id]
-    if not continent or continent.creator ~= MyName() then return end
+    if not continent or continent.creator ~= Auteur() then return end
     db.continents[id] = nil
     for _, country in pairs(db.countries) do
-        if country.continentId == id and country.creator == MyName() then
+        if country.continentId == id and country.creator == Auteur() then
             country.continentId = nil
         end
     end
@@ -411,7 +534,7 @@ function ZG:CreateUnivers(name)
     if name == "" then name = "Nouvel univers" end
     local db = EnsureDB()
     local id = NewId("u_")
-    db.univers[id] = { id = id, name = name, creator = MyName(), contenu = {}, places = {} }
+    db.univers[id] = { id = id, name = name, creator = Auteur(), contenu = {}, places = {} }
     ZG:ScheduleBroadcast()
     return db.univers[id]
 end
@@ -429,7 +552,7 @@ end
 
 function ZG:RenameUnivers(id, name)
     local u = ZG:GetUnivers(id)
-    if not u or u.creator ~= MyName() then return end
+    if not u or u.creator ~= Auteur() then return end
     u.name = name or ""
     ZG:ScheduleBroadcast()
 end
@@ -470,7 +593,7 @@ end
 
 function ZG:SetPlaceUnivers(universId, id, x, y)
     local u = ZG:GetUnivers(universId)
-    if not u or u.creator ~= MyName() or not ZG:UniversContient(u, id) then return false end
+    if not u or u.creator ~= Auteur() or not ZG:UniversContient(u, id) then return false end
     local avant = ZG:PlaceUnivers(u, id) or {}
     u.places = type(u.places) == "table" and u.places or {}
     u.places[id] = { x = x, y = y, e = tonumber(avant.e) or 1 }
@@ -481,7 +604,7 @@ end
 -- Ranger un continent ou un pays (de n'importe quel auteur) dans l'univers.
 function ZG:AddToUnivers(universId, id)
     local u = ZG:GetUnivers(universId)
-    if not u or u.creator ~= MyName() or not ElementMonde(id) then return end
+    if not u or u.creator ~= Auteur() or not ElementMonde(id) then return end
     u.contenu = type(u.contenu) == "table" and u.contenu or {}
     u.contenu[id] = true
     ZG:ScheduleBroadcast()
@@ -489,12 +612,12 @@ end
 
 function ZG:RemoveFromUnivers(universId, id)
     local u = ZG:GetUnivers(universId)
-    if not u or u.creator ~= MyName() then return end
+    if not u or u.creator ~= Auteur() then return end
     if type(u.contenu) == "table" then u.contenu[id] = nil end
     if type(u.places) == "table" then u.places[id] = nil end
     -- L'ancienne forme, sur une fiche a soi.
     local e = ElementMonde(id)
-    if e and e.universId == u.id and e.creator == MyName() then e.universId, e.placeUnivers = nil, nil end
+    if e and e.universId == u.id and e.creator == Auteur() then e.universId, e.placeUnivers = nil, nil end
     ZG:ScheduleBroadcast()
 end
 
@@ -502,13 +625,13 @@ end
 function ZG:RemoveUnivers(id)
     local db = EnsureDB()
     local u = db.univers[id]
-    if not u or u.creator ~= MyName() then return end
+    if not u or u.creator ~= Auteur() then return end
     db.univers[id] = nil
     for _, c in pairs(db.continents) do
-        if c.universId == id and c.creator == MyName() then c.universId, c.placeUnivers = nil, nil end
+        if c.universId == id and c.creator == Auteur() then c.universId, c.placeUnivers = nil, nil end
     end
     for _, c in pairs(db.countries) do
-        if c.universId == id and c.creator == MyName() then c.universId, c.placeUnivers = nil, nil end
+        if c.universId == id and c.creator == Auteur() then c.universId, c.placeUnivers = nil, nil end
     end
     ZG:ScheduleBroadcast()
 end
@@ -517,7 +640,7 @@ end
 -- l'ajouter a celui-ci (vide : nulle part).
 local function RangerDansUnivers(id, universId)
     for _, u in ipairs(ZG:GetUniversList()) do
-        if u.id ~= universId and u.creator == MyName() and ZG:UniversContient(u, id) then ZG:RemoveFromUnivers(u.id, id) end
+        if u.id ~= universId and u.creator == Auteur() and ZG:UniversContient(u, id) then ZG:RemoveFromUnivers(u.id, id) end
     end
     if universId and universId ~= "" then ZG:AddToUnivers(universId, id) end
 end
@@ -542,9 +665,9 @@ end
 -- Ranger un pays sous un continent, ou l'en sortir (continentId vide).
 function ZG:SetCountryContinent(countryId, continentId)
     local country = ZG:GetCountry(countryId)
-    if not country or country.creator ~= MyName() then return end
+    if not country or country.creator ~= Auteur() then return end
     local continent = ZG:GetContinent(continentId)
-    country.continentId = (continent and continent.creator == MyName()) and continentId or nil
+    country.continentId = (continent and continent.creator == Auteur()) and continentId or nil
     ZG:ScheduleBroadcast()
 end
 
@@ -568,7 +691,7 @@ function ZG:CreateCountry(name, continentId)
     if name == "" then name = "Nouveau pays" end
     local db = EnsureDB()
     local id = NewId("c_")
-    db.countries[id] = { id = id, name = name, creator = MyName(),
+    db.countries[id] = { id = id, name = name, creator = Auteur(),
                          continentId = (continentId and continentId ~= "") and continentId or nil }
     ZG:ScheduleBroadcast()
     return db.countries[id]
@@ -590,7 +713,7 @@ end
 
 function ZG:RenameCountry(id, name)
     local country = ZG:GetCountry(id)
-    if not country or country.creator ~= MyName() then return end
+    if not country or country.creator ~= Auteur() then return end
     country.name = name or ""
     ZG:ScheduleBroadcast()
 end
@@ -599,10 +722,10 @@ end
 function ZG:RemoveCountry(id)
     local db = EnsureDB()
     local country = db.countries[id]
-    if not country or country.creator ~= MyName() then return end
+    if not country or country.creator ~= Auteur() then return end
     db.countries[id] = nil
     for _, zone in pairs(db.zones) do
-        if zone.countryId == id and zone.creator == MyName() then zone.countryId = nil end
+        if zone.countryId == id and zone.creator == Auteur() then zone.countryId = nil end
     end
     ZG:ScheduleBroadcast()
 end
@@ -616,7 +739,7 @@ function ZG:CreateZone(name, countryId)
     local db = EnsureDB()
     local id = NewId("z_")
     db.zones[id] = {
-        id = id, name = name, creator = MyName(), subZones = {}, places = {},
+        id = id, name = name, creator = Auteur(), subZones = {}, places = {},
         countryId = countryId,
         grantedTo = {},   -- [nom du joueur] = true — a appris le NOM DE LA RÉGION (local, jamais diffusé)
     }
@@ -627,7 +750,7 @@ end
 function ZG:RemoveZone(id)
     local db = EnsureDB()
     local zone = db.zones[id]
-    if not zone or zone.creator ~= MyName() then return end
+    if not zone or zone.creator ~= Auteur() then return end
     db.zones[id] = nil
     -- Les passages d'autres régions qui menaient vers ses lieux mènent à "aucun".
     for placeId in pairs(zone.places) do ZG:ForgetPlaceLinks(placeId) end
@@ -636,7 +759,7 @@ end
 
 function ZG:RenameZone(id, name)
     local zone = ZG:GetZone(id)
-    if not zone or zone.creator ~= MyName() then return end
+    if not zone or zone.creator ~= Auteur() then return end
     local ancien = zone.name
     zone.name = name or ""
     -- Le contour de la région porte son nom : il suit, sans quoi la carte du
@@ -656,9 +779,9 @@ end
 
 function ZG:SetZoneCountry(zoneId, countryId)
     local zone = ZG:GetZone(zoneId)
-    if not zone or zone.creator ~= MyName() then return end
+    if not zone or zone.creator ~= Auteur() then return end
     local country = ZG:GetCountry(countryId)
-    zone.countryId = (country and country.creator == MyName()) and countryId or nil
+    zone.countryId = (country and country.creator == Auteur()) and countryId or nil
     ZG:ScheduleBroadcast()
 end
 
@@ -717,7 +840,7 @@ end
 
 function ZG:SetZoneColor(zoneId, r, g, b)
     local zone = ZG:GetZone(zoneId)
-    if not zone or zone.creator ~= MyName() then return false end
+    if not zone or zone.creator ~= Auteur() then return false end
     zone.couleur = r and { Borne(r), Borne(g), Borne(b) } or nil
     ZG:ScheduleBroadcast()
     return true
@@ -726,7 +849,7 @@ end
 function ZG:SetPlaceColor(placeId, r, g, b)
     -- Pas MyPlace : il est déclaré plus bas dans le fichier, hors de portée ici.
     local place, zone = ZG:FindPlace(placeId)
-    if not place or not zone or zone.creator ~= MyName() then return false end
+    if not place or not zone or zone.creator ~= Auteur() then return false end
     place.couleur = r and { Borne(r), Borne(g), Borne(b) } or nil
     ZG:ScheduleBroadcast()
     return true
@@ -804,7 +927,7 @@ end
 
 local function MyPlace(id)
     local place, zone = ZG:FindPlace(id)
-    if place and zone.creator == MyName() then return place, zone end
+    if place and zone.creator == Auteur() then return place, zone end
 end
 
 -- Le lieu qui EST la région (voir « Contour de la région ») n'est pas un
@@ -827,7 +950,7 @@ end
 
 function ZG:CreatePlace(zoneId, name)
     local zone = ZG:GetZone(zoneId)
-    if not zone or zone.creator ~= MyName() then return nil end
+    if not zone or zone.creator ~= Auteur() then return nil end
     name = Clean(name)
     if name == "" then
         local n = 0
@@ -882,7 +1005,7 @@ end
 -- Crée le contour s'il manque, le rend s'il existe déjà. Rend sub, place.
 function ZG:CreateRegionArea(zoneId)
     local zone = ZG:GetZone(zoneId)
-    if not zone or zone.creator ~= MyName() then return nil end
+    if not zone or zone.creator ~= Auteur() then return nil end
     local sub, place = ZG:GetRegionArea(zoneId)
     if sub then return sub, place end
     if not place then
@@ -945,7 +1068,7 @@ end
 -- parentPlaceId (facultatif) : le lieu sous lequel la ranger.
 function ZG:CreateDoorPlace(zoneId, parentPlaceId, name)
     local zone = ZG:GetZone(zoneId)
-    if not zone or zone.creator ~= MyName() then return nil end
+    if not zone or zone.creator ~= Auteur() then return nil end
     name = Clean(name)
     if name == "" then name = "Porte " .. (#ZG:GetPorteList(zoneId) + 1) end
 
@@ -1097,7 +1220,7 @@ end
 -- ranger. `bas`/`haut` : la tranche de départ, en yards.
 function ZG:CreateBuildingPlace(zoneId, parentPlaceId, name, bas, haut)
     local zone = ZG:GetZone(zoneId)
-    if not zone or zone.creator ~= MyName() then return nil end
+    if not zone or zone.creator ~= Auteur() then return nil end
     name = Clean(name)
     if name == "" then name = "Bâtiment " .. (#ZG:GetBatimentList(zoneId) + 1) end
 
@@ -1173,7 +1296,7 @@ end
 -- disant son NIVEAU, qui range le plan parmi les autres.
 function ZG:CreateRoomPlace(batimentId, name, niveau)
     local batiment, zone = ZG:FindPlace(batimentId)
-    if not batiment or not zone or zone.creator ~= MyName() then return nil end
+    if not batiment or not zone or zone.creator ~= Auteur() then return nil end
     name = Clean(name)
     if name == "" then name = "Pièce " .. (#ZG:GetPieceList(batimentId) + 1) end
 
@@ -1254,7 +1377,7 @@ end
 -- Retire un lieu des passages qui y menaient (mes régions uniquement).
 function ZG:ForgetPlaceLinks(placeId)
     for _, zone in pairs(EnsureDB().zones) do
-        if zone.creator == MyName() then
+        if zone.creator == Auteur() then
             for _, sub in pairs(zone.subZones) do
                 if sub.enterPlace == placeId then sub.enterPlace = nil end
                 if sub.leavePlace == placeId then sub.leavePlace = nil end
@@ -1317,7 +1440,7 @@ end
 function ZG:MovePlace(id, targetZoneId)
     local place, zone = MyPlace(id)
     local target = ZG:GetZone(targetZoneId)
-    if not place or not target or target.creator ~= MyName() or target.id == zone.id then return false end
+    if not place or not target or target.creator ~= Auteur() or target.id == zone.id then return false end
     zone.places[id] = nil
     place.zoneId = target.id
     target.places[id] = place
@@ -1413,7 +1536,7 @@ end
 
 local function MyPassage(id)
     local sub, zone = ZG:FindSubZone(id)
-    if sub and zone.creator == MyName() then return sub, zone end
+    if sub and zone.creator == Auteur() then return sub, zone end
 end
 
 function ZG:GetPassageList(zoneId)
@@ -1460,7 +1583,7 @@ end
 -- shape (facultatif) : "polygon" pour une zone dessinée, sinon une porte.
 function ZG:CreateSubZone(zoneId, name, enterPlace, shape)
     local zone = ZG:GetZone(zoneId)
-    if not zone or zone.creator ~= MyName() then return nil end
+    if not zone or zone.creator ~= Auteur() then return nil end
 
     local px, py, facing, instanceID, pz = ZG:GetPlayerPose()
     if not px then
@@ -1482,7 +1605,7 @@ function ZG:CreateSubZone(zoneId, name, enterPlace, shape)
 
     local id = NewId("sz_")
     zone.subZones[id] = {
-        id = id, zoneId = zoneId, name = name, creator = MyName(),
+        id = id, zoneId = zoneId, name = name, creator = Auteur(),
         passage = true,
         enabled = true,
         mapID = instanceID, x = px, y = py, facing = facing,
@@ -1519,7 +1642,7 @@ function ZG:CloneSubZone(id)
 
     local newId = NewId("sz_")
     zone.subZones[newId] = {
-        id = newId, zoneId = zone.id, name = sub.name, creator = MyName(),
+        id = newId, zoneId = zone.id, name = sub.name, creator = Auteur(),
         passage = true, enabled = true,
         mapID = instanceID, x = px, y = py, facing = facing,
         width = sub.width, shape = sub.shape,
@@ -1752,7 +1875,7 @@ function ZG:GetBorderSources(subZoneId)
         mapID = instanceID or mapID
     end
     for _, zone in pairs(EnsureDB().zones) do
-        if zone.creator == MyName() then
+        if zone.creator == Auteur() then
             for _, other in pairs(zone.subZones) do
                 if other.id ~= sub.id and other.shape == "polygon" and other.mapID == mapID and other.points and #other.points >= 2 then
                     list[#list + 1] = { sub = other, zone = zone }
@@ -1874,7 +1997,7 @@ end
 local function WeldGroups()
     local groups = {}
     for _, zone in pairs(EnsureDB().zones) do
-        if zone.creator == MyName() then
+        if zone.creator == Auteur() then
             for _, sub in pairs(zone.subZones) do
                 for index, point in ipairs(sub.points or {}) do
                     if point.weld then
@@ -2259,7 +2382,7 @@ function ZG:CreateTheme(name)
     for k, v in pairs(ZG.DefaultTheme) do
         theme[k] = (type(v) == "table") and { unpack(v) } or v
     end
-    theme.id, theme.name, theme.creator = id, name, MyName()
+    theme.id, theme.name, theme.creator = id, name, Auteur()
     db.themes[id] = theme
     ZG:ScheduleBroadcast()
     return theme
@@ -2268,7 +2391,7 @@ end
 function ZG:RemoveTheme(id)
     local db = EnsureDB()
     local theme = db.themes[id]
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     db.themes[id] = nil
     ZG:ScheduleBroadcast()
     -- Pas de nettoyage en cascade des Zones/Sous-zones qui le référencent :
@@ -2283,7 +2406,7 @@ end
 
 function ZG:GetThemeList()
     local db = EnsureDB()
-    local me = MyName()
+    local me = Auteur()
     local ids = {}
     for tid, theme in pairs(db.themes) do
         if theme.creator == me then table.insert(ids, tid) end
@@ -2297,14 +2420,14 @@ end
 
 function ZG:RenameTheme(id, name)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.name = (name or ""):match("^%s*(.-)%s*$") or theme.name
     self:ScheduleBroadcast()
 end
 
 function ZG:SetThemeFont(id, font)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.font = (ZG.FontPaths[font] or font == "custom") and font or "frizqt"
     self:ScheduleBroadcast()
 end
@@ -2316,14 +2439,14 @@ end
 -- défaut au rendu (voir ResolveFontPath dans UI_Banner.lua).
 function ZG:SetThemeCustomFont(id, path)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.customFont = (path or ""):match("^%s*(.-)%s*$") or ""
     self:ScheduleBroadcast()
 end
 
 function ZG:SetThemeTitleSize(id, size)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.titleSize = math.max(10, math.min(60, math.floor((tonumber(size) or theme.titleSize) + 0.5)))
     self:ScheduleBroadcast()
 end
@@ -2338,7 +2461,7 @@ local THEME_COLOR_FIELDS = {
 function ZG:SetThemeColor(id, which, r, g, b, a)
     local theme = self:GetTheme(id)
     local field = THEME_COLOR_FIELDS[which]
-    if not theme or not field or theme.creator ~= MyName() then return end
+    if not theme or not field or theme.creator ~= Auteur() then return end
     local c = theme[field] or {}
     c[1], c[2], c[3] = r or c[1] or 1, g or c[2] or 1, b or c[3] or 1
     if a ~= nil then c[4] = a end
@@ -2348,35 +2471,35 @@ end
 
 function ZG:SetThemeOutline(id, enabled)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.outline = enabled and true or false
     self:ScheduleBroadcast()
 end
 
 function ZG:SetThemeUppercase(id, enabled)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.uppercase = enabled and true or false
     self:ScheduleBroadcast()
 end
 
 function ZG:SetThemeLetterSpacing(id, enabled)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.letterSpacing = enabled and true or false
     self:ScheduleBroadcast()
 end
 
 function ZG:SetThemeSeparatorStyle(id, style)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.sepStyle = ZG.SepLabels[style] and style or "single"
     self:ScheduleBroadcast()
 end
 
 function ZG:SetThemeFrameStyle(id, style)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.frameStyle = ZG.FrameLabels[style] and style or "none"
     self:ScheduleBroadcast()
 end
@@ -2386,21 +2509,21 @@ end
 -- trait simple quel que soit sepStyle.
 function ZG:SetThemeMidSeparator(id, enabled)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.midSepEnabled = enabled and true or false
     self:ScheduleBroadcast()
 end
 
 function ZG:SetThemeBackgroundEnabled(id, enabled)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     theme.bgEnabled = enabled and true or false
     self:ScheduleBroadcast()
 end
 
 function ZG:SetThemeTiming(id, fadeIn, hold, fadeOut)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     if fadeIn  then theme.fadeIn  = math.max(0, math.min(5,  tonumber(fadeIn)  or theme.fadeIn)) end
     if hold    then theme.hold    = math.max(0, math.min(30, tonumber(hold)    or theme.hold)) end
     if fadeOut then theme.fadeOut = math.max(0, math.min(5,  tonumber(fadeOut) or theme.fadeOut)) end
@@ -2413,7 +2536,7 @@ end
 -- direction : "enter" (franchissement "avant") ou "exit" ("arrière").
 function ZG:SetThemeSound(id, direction, value)
     local theme = self:GetTheme(id)
-    if not theme or theme.creator ~= MyName() then return end
+    if not theme or theme.creator ~= Auteur() then return end
     local field = (direction == "exit") and "soundExit" or "soundEnter"
     theme[field] = (value or ""):match("^%s*(.-)%s*$") or ""
     self:ScheduleBroadcast()
@@ -2422,14 +2545,14 @@ end
 -- Zone/Sous-zone → thème choisi ("" ou nil = aucun/hérite, voir ResolveTheme).
 function ZG:SetZoneTheme(zoneId, themeId)
     local zone = ZG:GetZone(zoneId)
-    if not zone or zone.creator ~= MyName() then return end
+    if not zone or zone.creator ~= Auteur() then return end
     zone.themeId = (themeId ~= "" and themeId) or nil
     ZG:ScheduleBroadcast()
 end
 
 function ZG:SetPlaceTheme(placeId, themeId)
     local place, zone = ZG:FindPlace(placeId)
-    if not place or zone.creator ~= MyName() then return end
+    if not place or zone.creator ~= Auteur() then return end
     place.themeId = (themeId ~= "" and themeId) or nil
     ZG:ScheduleBroadcast()
 end
@@ -2539,7 +2662,7 @@ local function MigrateBannerPlacement()
     if db.placementTopMigrated then return end
     db.placementTopMigrated = true
     for _, theme in pairs(db.themes) do
-        if theme.placement == "center" and theme.creator == UnitName("player") then theme.placement = "top" end
+        if theme.placement == "center" and theme.creator == Auteur() then theme.placement = "top" end
     end
 end
 
@@ -2666,7 +2789,7 @@ local function MJVoitTout() return Host.IsMaster() end
 local function Savoir() return EnsureCharDB() end
 local SavoirPourEcrire = Savoir
 
-local function Mien(item) return item ~= nil and item.creator == MyName() end
+local function Mien(item) return item ~= nil and item.creator == Auteur() end
 
 local function Sait(champ, id)
     if champ == "learnedZones" and Mien(ZG:GetZone(id)) then return true end
@@ -2717,7 +2840,7 @@ end
 -- et plus seulement ce qu'elles nomment.
 -- Un auteur de région doit voir ce qu'il dessine.
 local function EstAuteur()
-    local me = MyName()
+    local me = Auteur()
     for _, zone in pairs(EnsureDB().zones) do if zone.creator == me then return true end end
     return false
 end
@@ -3799,7 +3922,7 @@ end
 -- lecture (ResolveTheme ne résout qu'au moment du franchissement, donc
 -- l'ordre d'arrivée des lignes n'a pas d'incidence réelle).
 local function PackState()
-    local me = MyName()
+    local me = Auteur()
     local db = EnsureDB()
     local lines = {}
 
@@ -3899,6 +4022,14 @@ local function PackState()
         end
     end
 
+    -- En tête, le profil dont ces cartes relèvent : un autre personnage du
+    -- même profil les diffuse aussi, et le destinataire doit les ranger sous
+    -- le profil, pas sous le personnage qui parle. Un client plus ancien
+    -- ignore cette ligne et range sous l'expéditeur, comme avant.
+    if #lines > 0 then
+        local _, nom = ZG:ProfilActif()
+        table.insert(lines, 1, table.concat({ "AUTEUR", Enc(me), Enc(nom) }, SEP))
+    end
     return table.concat(lines, "\n")
 end
 
@@ -4058,6 +4189,16 @@ end
 -- seulement les ajouts/modifs).
 local function ApplyState(payload, sender)
     local db = EnsureDB()
+    -- Le profil annoncé en tête (voir PackState) devient l'auteur ; sans
+    -- en-tête, c'est l'expéditeur, comme avant les profils.
+    local cle, nom = payload:match("^AUTEUR" .. SEP .. "([^" .. SEP .. "\n]+)" .. SEP .. "?([^\n]*)")
+    if cle and cle ~= "" then
+        -- Jamais une de MES clés : ce que je possède ne se réécrit que chez moi.
+        if db.profils and db.profils[cle] then return end
+        sender = cle
+        db.nomsAuteurs = db.nomsAuteurs or {}
+        db.nomsAuteurs[cle] = (nom and nom ~= "") and nom or nil
+    end
     for zid, zone in pairs(db.zones) do
         if zone.creator == sender then db.zones[zid] = nil end
     end
@@ -4127,6 +4268,49 @@ local function QueueSend(channel, target, packets)
     sendFrame = sendFrame or CreateFrame("Frame")
     sendFrame:SetScript("OnUpdate", PumpSend)
 end
+
+-- File des connaissances (7 décembre 2026). Avant, chaque nom partait d'un
+-- coup sur le chuchotement ET tous les canaux : apprendre une région et ses
+-- lieux à trois joueurs faisait des dizaines de messages dans la même
+-- image, que le jeu jetait au-delà de la dizaine. Et le refus, un code
+-- numérique, passait pour un succès : le nom était noté « connu » chez
+-- l'auteur sans jamais avoir été reçu. Ici, un message à la fois, réessayé
+-- tant que le jeu le refuse. Pas de remplacement comme pour l'état : chaque
+-- nom compte.
+local grantQueue, grantFrame, grantWait = {}, nil, 0
+
+local function PumpGrants(_, elapsed)
+    grantWait = grantWait - elapsed
+    if grantWait > 0 then return end
+    local job = grantQueue[1]
+    if not job then grantFrame:SetScript("OnUpdate", nil); return end
+    if Sent(SendAddon(job.payload, job.channel, job.target)) then
+        table.remove(grantQueue, 1); grantWait = SEND_INTERVAL
+    else
+        job.failures, grantWait = job.failures + 1, SEND_RETRY
+        if job.failures >= 20 then table.remove(grantQueue, 1) end
+    end
+end
+
+-- Au joueur visé en chuchotement, et sur le canal global en secours (le
+-- chuchotement seul n'est pas fiable) : deux messages, plus quatre.
+local function QueueGrant(payload, targetName)
+    local function add(channel, target)
+        grantQueue[#grantQueue + 1] = { payload = payload, channel = channel, target = target, failures = 0 }
+    end
+    add("WHISPER", targetName)
+    local chanId = EnsureBroadcastChannel()
+    if chanId then add("CHANNEL", chanId)
+    else
+        local group = GroupChat()
+        if group then add(group) end
+    end
+    grantFrame = grantFrame or CreateFrame("Frame")
+    grantFrame:SetScript("OnUpdate", PumpGrants)
+    return true
+end
+
+function ZG:PendingGrants() return #grantQueue end
 
 local function SendChunkedState(channel, target)
     if not channel then return end
@@ -4225,12 +4409,7 @@ function ZG:SendZoneGrant(zoneId, targetName)
     if targetName == "" or not zoneId or zoneId == "" then return false end
 
     local payload = "G|Z|" .. Enc(zoneId) .. "|" .. Enc(targetName)
-    local sentWhisper = SendAddon(payload, "WHISPER", targetName)
-    local sentOther = false
-    for _, ct in ipairs(BroadcastChannels()) do
-        sentOther = SendAddon(payload, ct.channel, ct.target) or sentOther
-    end
-    local sent = sentWhisper or sentOther or false
+    local sent = QueueGrant(payload, targetName)
 
     if sent then
         local zone = ZG:GetZone(zoneId)
@@ -4248,12 +4427,7 @@ function ZG:SendPlaceGrant(placeId, targetName)
     if targetName == "" or not placeId or placeId == "" then return false end
 
     local payload = "G|S|" .. Enc(placeId) .. "|" .. Enc(targetName)
-    local sentWhisper = SendAddon(payload, "WHISPER", targetName)
-    local sentOther = false
-    for _, ct in ipairs(BroadcastChannels()) do
-        sentOther = SendAddon(payload, ct.channel, ct.target) or sentOther
-    end
-    local sent = sentWhisper or sentOther or false
+    local sent = QueueGrant(payload, targetName)
 
     if sent then
         local place = ZG:FindPlace(placeId)
@@ -4293,32 +4467,22 @@ end
 -- SendZoneGrant/SendPlaceGrant : "U|<scope>|<id>|<cible>".
 function ZG:RevokePlaceGrant(placeId, targetName)
     local place, zone = ZG:FindPlace(placeId)
-    if not place or zone.creator ~= MyName() then return false end
+    if not place or zone.creator ~= Auteur() then return false end
 
     if place.grantedTo then place.grantedTo[StripRealm(targetName)] = nil end
 
     local payload = "U|S|" .. Enc(placeId) .. "|" .. Enc(targetName)
-    local sentWhisper = SendAddon(payload, "WHISPER", targetName)
-    local sentOther = false
-    for _, ct in ipairs(BroadcastChannels()) do
-        sentOther = SendAddon(payload, ct.channel, ct.target) or sentOther
-    end
-    return sentWhisper or sentOther or false
+    return QueueGrant(payload, targetName)
 end
 
 function ZG:RevokeZoneGrant(zoneId, targetName)
     local zone = ZG:GetZone(zoneId)
-    if not zone or zone.creator ~= MyName() then return false end
+    if not zone or zone.creator ~= Auteur() then return false end
 
     if zone.grantedTo then zone.grantedTo[StripRealm(targetName)] = nil end
 
     local payload = "U|Z|" .. Enc(zoneId) .. "|" .. Enc(targetName)
-    local sentWhisper = SendAddon(payload, "WHISPER", targetName)
-    local sentOther = false
-    for _, ct in ipairs(BroadcastChannels()) do
-        sentOther = SendAddon(payload, ct.channel, ct.target) or sentOther
-    end
-    return sentWhisper or sentOther or false
+    return QueueGrant(payload, targetName)
 end
 
 function ZG:ForgetLearnedZoneName(zoneId)

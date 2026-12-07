@@ -2,6 +2,16 @@
 
 Ouvrir `/crossings` (les anciennes commandes `/oche` et `/ocheck` restent valables). Les identifiants internes `ZoneGate` et le préfixe réseau restent inchangés.
 
+## Version 1.10.0 : profils d'auteur
+
+Les cartes (régions, pays, continents, univers, thèmes) appartiennent désormais à un **profil**, plus à un personnage. Le bouton **Profil** en haut à gauche du panneau permet de choisir son profil, d'en créer, de le renommer ou de le supprimer.
+
+- Tous les personnages du compte réglés sur le même profil modifient et diffusent les mêmes cartes.
+- Au premier passage, chaque personnage reprend un profil à son nom avec les cartes qu'il avait créées : rien n'est perdu ni converti.
+- Un profil qui porte encore des cartes ne se supprime pas.
+- La connaissance des noms et le brouillard restent propres à chaque personnage.
+- Sur le réseau, l'état diffusé annonce son profil (ligne `AUTEUR`). Un client plus ancien l'ignore et range les cartes sous le personnage qui les envoie.
+- **Connaissances** : les noms appris partent un par un et sont réessayés si le jeu les refuse (avant, au-delà d'une dizaine d'un coup, ils étaient perdus mais notés « connus »). « Apprendre » renvoie aussi les noms déjà notés connus.
 ## Version 1.9.0 : les nouveautés des Contes Malveillants
 
 Le noyau (`Core.lua`) est repris de l'overlay Les Contes Malveillants ; ce qui est propre à Omega tient dans `ZG.Host`. Là où la suite de ce fichier dit autre chose, cette section prime.

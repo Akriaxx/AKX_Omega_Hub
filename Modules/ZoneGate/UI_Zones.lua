@@ -28,7 +28,7 @@ local ACCROCHE  = 14    -- pixels : à quelle distance du curseur un sommet se l
 local POIGNEE   = 12    -- côté du carré d'un sommet, en pixels
 local MAX_POIGNEES = 600 -- au-delà, les sommets se dessinent sans être attrapables
 
-local function Moi() return UnitName("player") or "" end
+local function Moi() return ZG:Auteur() end
 
 -- Une couleur par zone, stable : c'est son identifiant qui la choisit, donc
 -- elle ne change pas d'un dessin à l'autre ni d'une séance à l'autre.

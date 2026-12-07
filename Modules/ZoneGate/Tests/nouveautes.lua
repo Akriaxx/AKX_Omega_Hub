@@ -92,14 +92,52 @@ etape('univers',function()
 end)
 etape('synchronisation complete',function()
   function strsplit(sep,s) local t={};for v in (s..sep):gmatch('(.-)'..sep) do t[#t+1]=v end;return unpack(t) end
-  local fil=ZG.PackState();ZoneGateDB={zones={},themes={},countries={},continents={},univers={}};ZG:GetDB();ZG.ApplyState(fil,'Remote')
+  local fil=ZG.PackState();assert(fil:match('^AUTEUR:Tester:Tester\n'),'le profil en tete')
+  -- Recu d'un autre joueur : on rejoue le meme etat sous son profil a lui.
+  fil=fil:gsub('^AUTEUR:[^\n]*','AUTEUR:Distant@Remote:Distant')
+  ZoneGateDB={zones={},themes={},countries={},continents={},univers={}};ZG:GetDB();ZG.ApplyState(fil,'Remote')
   assert(ZG:GetZone(zone.id) and ZG:GetCountry(pays.id).continentId,'region et continent')
+  assert(ZG:GetZone(zone.id).creator=='Distant@Remote','range sous le profil, pas sous l expediteur')
+  assert(ZG:NomAuteur('Distant@Remote')=='Distant (Remote)',ZG:NomAuteur('Distant@Remote'))
   local tour=0;for _,p in pairs(ZG:GetZone(zone.id).places) do if p.batiment then tour=tour+1 end end;assert(tour==1,'batiment')
   assert(next(ZoneGateDB.univers),'univers recu')
 end)
 etape('les noms des autres restent masques',function()
   assert(not ZG:HasLearnedZoneName(zone.id));ZG:MarkLearnedZoneName(zone.id);assert(ZG:HasLearnedZoneName(zone.id));ZG:ForgetLearnedZoneName(zone.id);assert(not ZG:HasLearnedZoneName(zone.id))
   assert(ZG:HasLearnedCountryName(pays.id),'les noms de pays restent visibles')
+end)
+etape('connaissances envoyees malgre le debit du jeu',function()
+  -- Le jeu accepte trois messages, puis refuse (code 3) jusqu'au prochain tour.
+  local recus,credit={},3
+  C_ChatInfo={SendAddonMessage=function(_,payload,canal,cible)
+    if credit<=0 then return 3 end;credit=credit-1;recus[#recus+1]=payload..'>'..tostring(cible);return 0 end}
+  local creer,frames=CreateFrame,{};CreateFrame=function(...) local f=creer(...);frames[#frames+1]=f;return f end
+  local z=ZG:CreateZone('Secrete');local lieux={}
+  for i=1,4 do lieux[i]=ZG:CreatePlace(z.id,'Lieu '..i) end
+  assert(ZG:SendZoneGrant(z.id,'Alice') and ZG:SendZoneGrant(z.id,'Bob'))
+  for i=1,4 do assert(ZG:SendPlaceGrant(lieux[i].id,'Alice')) end
+  CreateFrame=creer
+  assert(#recus==0,'rien ne part dans la meme image')
+  local pompe;for _,f in ipairs(frames) do if f.scripts and f.scripts.OnUpdate then pompe=f end end
+  assert(pompe,'une file d envoi');for _=1,200 do if credit==0 then credit=3 end;if pompe.scripts.OnUpdate then pompe.scripts.OnUpdate(pompe,.5) end end
+  assert(#recus==6,'chaque nom arrive, refus compris : '..#recus)
+  assert(recus[1]=='G|Z|'..z.id..'|Alice>Alice' and ZG:PendingGrants()==0)
+  C_ChatInfo=nil
+end)
+etape('profils d auteur',function()
+  ZoneGateCharDB.profil=nil;local cle,nom=ZG:ProfilActif();assert(cle=='Tester' and nom=='Tester','profil repris au nom du personnage')
+  local z=ZG:CreateZone('Du perso');assert(z.creator=='Tester')
+  local campagne=ZG:CreerProfil('Campagne:Nord');assert(campagne=='CampagneNord@Tester',tostring(campagne))
+  assert(not ZG:EstMien(z.creator) and ZG:EstMien(ZG:CreateZone('De campagne').creator),'les cartes suivent le profil')
+  assert(not ZG:RenameZone(z.id,'X') and ZG:GetZone(z.id).name=='Du perso','une carte d un autre profil ne se modifie pas')
+  assert(ZG:RenommerProfil(campagne,'Campagne du Nord') and ZG:NomAuteur(campagne)=='Campagne du Nord')
+  local fil=ZG.PackState();assert(fil:match('^AUTEUR:CampagneNord@Tester:Campagne du Nord\n'),'en-tete du profil actif')
+  assert(not fil:find('Du perso',1,true),'seules les cartes du profil actif partent')
+  -- Un autre joueur ne reecrit jamais un de mes profils.
+  ZG.ApplyState('AUTEUR:Tester:Tester\nCOUNTRY:faux:Faux','Pirate');assert(not ZG:GetCountry('faux'))
+  assert(not ZG:SupprimerProfil(campagne),'un profil qui porte des cartes reste')
+  assert(ZG:UtiliserProfil('Tester') and ZG:EstMien(z.creator))
+  local vide=ZG:CreerProfil('Vide');ZG:UtiliserProfil('Tester');assert(ZG:SupprimerProfil(vide) and #ZG:GetProfils()==2)
 end)
 etape('ecrans du panneau',function()
   local z=ZG:CreateZone('Mienne');local l=ZG:CreatePlace(z.id,'Lieu');local c=ZG:CreateCountry('Mien')

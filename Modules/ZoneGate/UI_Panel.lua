@@ -16,7 +16,8 @@
 local ZG = ZoneGate
 local UI = ZG.EditorUI
 
-local function MyName() return UnitName("player") or "" end
+-- L'auteur d'une carte est le PROFIL choisi par ce personnage (voir ZG:Auteur).
+local function MyName() return ZG:Auteur() end
 
 local PANEL_W  = 1000
 local PANEL_H  = 800
@@ -231,6 +232,79 @@ end
 knowledgeBtn:SetPoint("RIGHT", auraToggleBtn, "LEFT", -10, 0)
 panel:HookScript("OnShow", function() panel:RefreshAuraToggle() end)
 panel:RefreshAuraToggle()
+
+-- Profil d'auteur (voir ZG:Auteur) : les cartes appartiennent au profil
+-- choisi, que plusieurs personnages du compte peuvent partager. Dans un
+-- bloc do : le corps du fichier est à son plafond de variables locales.
+do
+    local btn = UI.CreatePanelButton(header, 230, 22, "")
+    btn:SetPoint("LEFT", header, "LEFT", 12, 0)
+    panel.profilBtn = btn
+
+    local function Saisir(titre, texte, valider)
+        StaticPopupDialogs["ZONEGATE_PROFIL_NOM"] = {
+            text = titre, button1 = OKAY or "Valider", button2 = CANCEL or "Annuler",
+            hasEditBox = true, maxLetters = 40, timeout = 0, whileDead = true,
+            hideOnEscape = true, preferredIndex = 3,
+            OnShow = function(self)
+                local box = self.editBox or self.EditBox
+                if box then box:SetText(texte or ""); box:HighlightText(); box:SetFocus() end
+            end,
+            OnAccept = function(self)
+                local box = self.editBox or self.EditBox
+                valider(box and box:GetText() or "")
+            end,
+            EditBoxOnEnterPressed = function(self)
+                local popup = self:GetParent()
+                valider(self:GetText() or "")
+                popup:Hide()
+            end,
+            EditBoxOnEscapePressed = function(self) self:GetParent():Hide() end,
+        }
+        StaticPopup_Show("ZONEGATE_PROFIL_NOM")
+    end
+
+    local function Menu(owner, root)
+        root:CreateTitle("Profil d'auteur")
+        for _, p in ipairs(ZG:GetProfils()) do
+            root:CreateRadio(string.format("%s |cff888888(%d)|r", p.nom, p.cartes),
+                function() return p.actif end,
+                function() ZG:UtiliserProfil(p.cle) end)
+        end
+        root:CreateDivider()
+        root:CreateButton("Nouveau profil…", function()
+            Saisir("Nom du nouveau profil :", "", function(nom)
+                if not ZG:CreerProfil(nom) then OmegaHub.Print("Crossings : nom de profil invalide ou déjà pris.") end
+            end)
+        end)
+        local cle, nom = ZG:ProfilActif()
+        root:CreateButton("Renommer « " .. nom .. " »…", function()
+            Saisir("Nouveau nom du profil :", nom, function(n) ZG:RenommerProfil(cle, n) end)
+        end)
+        root:CreateButton("Supprimer « " .. nom .. " »", function()
+            if not ZG:SupprimerProfil(cle) then
+                OmegaHub.Print("Crossings : ce profil porte encore des cartes ; supprimez-les ou gardez le profil.")
+            end
+        end)
+    end
+
+    btn:SetScript("OnClick", function(self)
+        if MenuUtil and MenuUtil.CreateContextMenu then MenuUtil.CreateContextMenu(self, Menu) end
+    end)
+    btn:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:AddLine("Profil d'auteur")
+        GameTooltip:AddLine("Vos cartes appartiennent au profil, pas au personnage : tous les personnages réglés sur le même profil les modifient et les diffusent. Clic : changer, créer, renommer.", 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    btn:SetScript("OnLeave", function() GameTooltip:Hide() end)
+
+    function panel:RefreshProfil()
+        local _, nom = ZG:ProfilActif()
+        btn:SetText("Profil : |cffe6c94d" .. nom .. "|r")
+    end
+    panel:HookScript("OnShow", function() panel:RefreshProfil() end)
+end
 
 -- Au-dessus des caches de la minimap du tracé (voir UI_Radar.lua).
 local footer = CreateFrame("Frame", nil, panel)
@@ -907,7 +981,7 @@ function panel:RefreshTree()
         if entry.kind == "continent" then
             local continent = entry.continent
             local own = continent.creator == MyName()
-            row.label:SetText(string.upper(continent.name or "") .. (own and "" or "  |cff888888(" .. continent.creator .. ")|r"))
+            row.label:SetText(string.upper(continent.name or "") .. (own and "" or "  |cff888888(" .. ZG:NomAuteur(continent.creator) .. ")|r"))
             row.sel:SetShown(panel.mode == "continent" and panel.continentId == continent.id)
             row.leftClick = function() Select("continent", continent.id) end
             if own then
@@ -921,7 +995,7 @@ function panel:RefreshTree()
         elseif entry.kind == "country" then
             local country = entry.country
             local own = country.creator == MyName()
-            row.label:SetText(string.upper(country.name or "") .. (own and "" or "  |cff888888(" .. country.creator .. ")|r"))
+            row.label:SetText(string.upper(country.name or "") .. (own and "" or "  |cff888888(" .. ZG:NomAuteur(country.creator) .. ")|r"))
             row.sel:SetShown(panel.mode == "country" and panel.countryId == country.id)
             row.dropCountry = own and country.id or nil
             row.leftClick = function() Select("country", country.id) end
@@ -941,7 +1015,7 @@ function panel:RefreshTree()
         elseif entry.kind == "zone" then
             local zone = entry.zone
             local own = zone.creator == MyName()
-            row.label:SetText(ZoneTitle(zone) .. (own and "" or "  |cff888888(" .. zone.creator .. ")|r"))
+            row.label:SetText(ZoneTitle(zone) .. (own and "" or "  |cff888888(" .. ZG:NomAuteur(zone.creator) .. ")|r"))
             if not ZoneKnown(zone) then row.label:SetTextColor(0.55, 0.55, 0.57) end
             row.sel:SetShown(panel.mode == "zone" and panel.zoneId == zone.id)
             row.leftClick = function() Select("zone", zone.id) end
@@ -1443,7 +1517,7 @@ function panel:RefreshContinentForm()
     end
     panel.cont.mot:SetText(string.format("%d pays, %d région(s) en tout.%s",
         #pays, regions,
-        own and "" or ("  |cff888888Continent de " .. continent.creator .. " : il se regarde, il ne se modifie pas.|r")))
+        own and "" or ("  |cff888888Continent de " .. ZG:NomAuteur(continent.creator) .. " : il se regarde, il ne se modifie pas.|r")))
     panel.cont.liste:SetText(#noms > 0 and table.concat(noms, "\n")
         or "Aucun pays ici pour l'instant.")
     panel.cont.ajouter:SetShown(own)
@@ -1559,7 +1633,7 @@ local function RefreshCountryForm()
     SetDropdownEnabled(countryParent, own)
     local n = #ZG:GetCountryZones(country.id)
     countryInfo:SetText(string.format("%d région(s). Un pays sert seulement à ranger vos régions : il n'apparaît pas dans la bannière.\nGlissez une région de la liste de gauche sur un pays pour l'y ranger.%s",
-        n, own and "" or "\nAuteur : " .. country.creator))
+        n, own and "" or "\nAuteur : " .. ZG:NomAuteur(country.creator)))
     countryAdd:SetShown(own)
     countryDelete:SetShown(own)
 
@@ -3133,7 +3207,7 @@ local function RefreshZoneForm()
     local places = ZG:GetLieuList(zone.id)
     local areas, portes = ZG:GetAreaList(zone.id), ZG:GetPorteList(zone.id)
     zoneStatus:SetText(string.format("%s · %d lieu(x) · %d zone(s) · %d porte(s)",
-        own and "|cff66e673Vous êtes l'auteur|r" or ("Auteur : " .. zone.creator),
+        own and "|cff66e673Vous êtes l'auteur|r" or ("Auteur : " .. ZG:NomAuteur(zone.creator)),
         #places, #areas, #portes))
 
     -- Les auras de la RÉGION se posent sur son contour : qui y entre les
@@ -3576,7 +3650,7 @@ local function RefreshPlaceForm()
     local links = ZG:GetPlacePassages(place.id)
     local dedans = #ZG:GetChildPlaces(zone.id, place.id)
     placeStatus:SetText(string.format("%s · atteint par %d accès%s%s",
-        own and "|cff66e673Vous êtes l'auteur|r" or ("Auteur : " .. zone.creator), #links,
+        own and "|cff66e673Vous êtes l'auteur|r" or ("Auteur : " .. ZG:NomAuteur(zone.creator)), #links,
         dedans > 0 and string.format(" · contient %d lieu(x)", dedans) or "",
         ZG:IsInPlace(place.id) and " · |cff66e673vous y êtes|r" or ""))
 
@@ -3662,6 +3736,7 @@ function panel:RefreshForm()
 end
 
 function panel:RefreshAll()
+    if self.RefreshProfil then self:RefreshProfil() end
     if self.mode == "continent" and not ZG:GetContinent(self.continentId) then self.mode = nil end
     if self.mode == "country" and not ZG:GetCountry(self.countryId) then self.mode = nil end
     if self.mode == "zone" and not ZG:GetZone(self.zoneId) then self.mode = nil end

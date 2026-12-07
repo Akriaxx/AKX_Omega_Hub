@@ -26,7 +26,7 @@ local draftSerial=0
 function editor:BeginDraft(preset,source)
     draftSerial=draftSerial+1
     local draft=source and copy(source) or preset and ZG:StudioPresetTheme(preset) or copy(ZG.DefaultTheme)
-    draft.id="editor_draft_"..draftSerial;draft.creator=UnitName("player")
+    draft.id="editor_draft_"..draftSerial;draft.creator=ZG:Auteur()
     draft.name=source and ((source.name or "Thème").." — copie") or preset and preset.name or "Nouveau thème"
     self.draft=draft
     return draft
@@ -118,7 +118,7 @@ function ZG:StudioPresetTheme(preset)
 end
 function ZG:SetStudioOption(id,key,value)
     local theme=self:GetTheme(id)
-    if not theme or theme.creator~=UnitName("player") then return false end
+    if not theme or theme.creator~=ZG:Auteur() then return false end
     local allowed=key=="design" and self.StudioDesigns or key=="motion" and self.StudioMotions or key=="placement" and self.StudioPlacements
     if key=="bannerWidth" then value=math.max(400,math.min(900,tonumber(value) or 600))
     elseif not allowed or not allowed[value] then return false end
@@ -126,7 +126,7 @@ function ZG:SetStudioOption(id,key,value)
 end
 function ZG:RestoreStudioTheme(id,snapshot)
     local theme=self:GetTheme(id)
-    if not theme or theme.creator~=UnitName("player") then return false end
+    if not theme or theme.creator~=ZG:Auteur() then return false end
     for key in pairs(self.DefaultTheme) do
         if key~="id" and key~="creator" then theme[key]=copy(snapshot[key]) end
     end
