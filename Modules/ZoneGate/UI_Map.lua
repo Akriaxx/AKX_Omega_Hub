@@ -242,14 +242,62 @@ local function Build()
         end
         return list
     end
-    pickerContinent.items=function()
-        local list={{value=NONE,text="Tout ce que je connais"}}
-        for _,continent in ipairs(win:ContinentsListables()) do
-            list[#list+1]={value=continent.id,text=ContinentName(continent.id)}
+    -- ── L'univers, au-dessus du continent (8 décembre 2026) ──────────────
+    -- Il n'y a plus de « Tout ce que je connais » : cette vue posait sur une
+    -- même carte des continents qui n'appartiennent pas au même monde. Le
+    -- plus haut niveau est désormais l'UNIVERS, et il ne montre que ce qu'il
+    -- range (ses continents, et les pays qu'on y a posés directement). Un
+    -- continent hors de tout univers est à lui seul un monde.
+    function win:PaysDansUnivers(pays,u)
+        if not pays or not u then return false end
+        if ZG:UniversContient(u,pays.id) then return true end
+        return pays.continentId~=nil and ZG:UniversContient(u,pays.continentId)
+    end
+    function win:DansUnivers(zone,u)
+        local pays=zone and zone.countryId and ZG:GetCountry(zone.countryId)
+        return self:PaysDansUnivers(pays,u)
+    end
+    -- L'univers d'un continent, sinon celui où son pays est posé directement.
+    function win:UniversDe(continent,country)
+        return (continent and ZG:UniversDe(continent))
+            or (country and country~=NONE and ZG:UniversDe(country)) or nil
+    end
+    -- Un univers ne se liste que si l'on y connaît une région.
+    function win:UniversListables()
+        local list,continents={},self:ContinentsListables()
+        for _,u in ipairs(ZG:GetUniversList()) do
+            local connu=false
+            for _,c in ipairs(continents) do if ZG:UniversContient(u,c.id) then connu=true;break end end
+            if not connu then
+                local _,pays=ZG:ContenuUnivers(u)
+                for _,c in ipairs(pays) do if #self:RegionsDuPays(c.id)>0 then connu=true;break end end
+            end
+            if connu then list[#list+1]=u end
         end
         return list
     end
-    pickerContinent.onSelect=function(key) win:ShowContinent(key~=NONE and key or nil) end
+    -- Chaque univers, puis ses continents en retrait ; ensuite les continents
+    -- qui ne sont dans aucun univers.
+    pickerContinent.items=function()
+        local list,ranges={},{}
+        local continents=win:ContinentsListables()
+        for _,u in ipairs(win:UniversListables()) do
+            list[#list+1]={value="U:"..u.id,text="Univers · "..(u.name or "")}
+            for _,c in ipairs(continents) do
+                if ZG:UniversContient(u,c.id) then
+                    list[#list+1]={value=c.id,text="    "..ContinentName(c.id)};ranges[c.id]=true
+                end
+            end
+        end
+        for _,c in ipairs(continents) do
+            if not ranges[c.id] then list[#list+1]={value=c.id,text=ContinentName(c.id)} end
+        end
+        return list
+    end
+    pickerContinent.onSelect=function(key)
+        local u=type(key)=="string" and key:match("^U:(.+)$")
+        if u then win:ShowUnivers(u) else win:ShowContinent(key) end
+    end
 
     local picker=UI.CreateSelect(head,150,24)
     picker:SetPoint("LEFT",pickerContinent,"RIGHT",8,0)
@@ -263,7 +311,10 @@ local function Build()
             if next(zone.subZones or {}) then
                 local key=zone.countryId or NONE
                 local pays=key~=NONE and ZG:GetCountry(key)
-                local dedans=win.continent==nil or (pays and pays.continentId==win.continent)
+                local dedans
+                if win.continent then dedans=pays and pays.continentId==win.continent
+                elseif win.univers then dedans=win:PaysDansUnivers(pays,ZG:GetUnivers(win.univers))
+                else dedans=true end
                 if dedans and not seen[key] then
                     seen[key]=true;list[#list+1]={value=key,text=CountryName(key)}
                 end
@@ -429,9 +480,10 @@ local function Build()
     end
 
     function win:MajSelecteurs()
+        local univers=self.univers and ZG:GetUnivers(self.univers)
         pickerContinent:SetText(self.continent and ContinentName(self.continent)
-            or "Tout ce que je connais")
-        pickerContinent:SetEnabled(#self:ContinentsListables()>0)
+            or (univers and ("Univers · "..(univers.name or ""))) or "Aucun continent")
+        pickerContinent:SetEnabled(#self:ContinentsListables()>0 or #self:UniversListables()>0)
         picker:SetText(self.level=="continent" and "Tous ses pays"
             or (self.country and CountryName(self.country) or "Aucun pays"))
         local zone=self.zone
@@ -455,6 +507,16 @@ local function Build()
     -- continents ou non.
     function win:ShowContinent(key)
         self.level,self.continent,self.country,self.zone="continent",key,nil,nil
+        self.univers=self:UniversDe(key)
+        self.batiment,self.follow=nil,false
+        self:MajSelecteurs()
+        self:Fit();self:Draw()
+    end
+    -- Un UNIVERS : toutes les régions qu'il range, et rien d'autre.
+    function win:ShowUnivers(id)
+        if not ZG:GetUnivers(id) then return end
+        self.level,self.continent,self.country,self.zone="continent",nil,nil,nil
+        self.univers=id
         self.batiment,self.follow=nil,false
         self:MajSelecteurs()
         self:Fit();self:Draw()
@@ -471,6 +533,7 @@ local function Build()
         self.level,self.country,self.zone,self.follow="country",key,nil,follow and true or false
         self.batiment=nil
         self.continent=ContinentDe(key)
+        self.univers=self:UniversDe(self.continent,key)
         self:MajSelecteurs()
         if not garderVue or not self.cx or not self.cy or not self.scale then self:Fit() end
         self:Draw()
@@ -480,6 +543,7 @@ local function Build()
         self.level,self.country,self.zone,self.follow="region",zone.countryId or NONE,zone,false
         self.batiment=nil
         self.continent=ContinentDe(self.country)
+        self.univers=self:UniversDe(self.continent,self.country)
         self:MajSelecteurs()
         self:Fit();self:Draw()
     end
@@ -491,6 +555,7 @@ local function Build()
         self.level,self.batiment,self.zone,self.follow="batiment",place,zone,false
         self.country=zone and (zone.countryId or NONE) or NONE
         self.continent=ContinentDe(self.country)
+        self.univers=self:UniversDe(self.continent,self.country)
         -- On arrive à l'étage où l'on se tient ; de l'extérieur, au plus bas
         -- de ce que le bâtiment a — le rez d'ordinaire, la cave si elle est
         -- tout ce qu'il y a.
@@ -618,12 +683,15 @@ local function Build()
         end
         if self.level=="region" then return {self.zone} end
         local list={}
-        -- Un continent : toutes les régions de tous ses pays. Sans continent
-        -- choisi, tout ce qu'on connaît, d'où qu'il vienne.
+        -- Un continent : toutes les régions de tous ses pays. Sans continent,
+        -- l'univers : ce qu'il range, rien d'autre. Ni l'un ni l'autre : rien,
+        -- plutôt que tout mêler.
         if self.level=="continent" then
+            local univers=self.continent==nil and self.univers and ZG:GetUnivers(self.univers)
             for _,zone in ipairs(ZG:GetZoneList()) do
                 local pays=zone.countryId and ZG:GetCountry(zone.countryId)
-                if self.continent==nil or (pays and pays.continentId==self.continent) then
+                if (self.continent and pays and pays.continentId==self.continent)
+                    or (univers and self:DansUnivers(zone,univers)) then
                     list[#list+1]=zone
                 end
             end
@@ -979,7 +1047,9 @@ local function Build()
         table.sort(self.hoverAreas,function(a,b) return a.area<b.area end)
         local surContinent=self.level=="continent"
         if (self.country==nil and not surContinent) or #subs==0 then
-            local nom=surContinent and (self.continent and ContinentName(self.continent) or "Carte")
+            local univers=self.univers and ZG:GetUnivers(self.univers)
+            local nom=surContinent and (self.continent and ContinentName(self.continent)
+                or (univers and univers.name) or "Carte")
                 or (self.country and CountryName(self.country) or "Carte")
             self.title:SetText(nom)
             self.subtitle:SetText("")
@@ -991,9 +1061,14 @@ local function Build()
 
         if self.level=="country" or surContinent then
             if surContinent then
-                self.title:SetText(self.continent and ContinentName(self.continent) or "Le monde connu")
-                local univers=self.continent and ZG:GetUnivers(ZG:UniversDe(self.continent))
-                self.subtitle:SetText((univers and univers.name.." · " or "").."Continent · cliquez sur une région")
+                local univers=self.univers and ZG:GetUnivers(self.univers)
+                if self.continent then
+                    self.title:SetText(ContinentName(self.continent))
+                    self.subtitle:SetText((univers and univers.name.." · " or "").."Continent · cliquez sur une région")
+                else
+                    self.title:SetText(univers and univers.name or "Carte")
+                    self.subtitle:SetText("Univers · cliquez sur une région")
+                end
             else
                 self.title:SetText(CountryName(self.country))
                 self.subtitle:SetText("Pays · cliquez sur une région")
@@ -1207,7 +1282,14 @@ local function Build()
             elseif win.level=="region" and not win.carte then win:OpenCountry(win.country)
             -- Et d'un pays, on remonte à son continent : la carte du monde
             -- est au bout de la même touche.
-            elseif win.level=="country" and not win.carte then win:ShowContinent(win.continent) end
+            -- Puis du continent à son univers. Sans continent, le pays monte
+            -- droit à l'univers où il est posé ; sans univers, on reste.
+            elseif win.level=="country" and not win.carte then
+                if win.continent then win:ShowContinent(win.continent)
+                elseif win.univers then win:ShowUnivers(win.univers) end
+            elseif win.level=="continent" and win.continent and win.univers and not win.carte then
+                win:ShowUnivers(win.univers)
+            end
             return
         end
         local drag=win.drag;win.drag=nil

@@ -150,7 +150,22 @@ etape('connaissances : un petit paquet a part, qui fait foi',function()
   assert(ZG.ApplyKnowledge((recu:gsub('\nN:[^\n]*','')),'Ailleurs') and not ZG:KnowsPlaceName(lieux[3]),'oublie')
   -- Jamais un de mes profils, d'ou qu'il vienne.
   assert(not ZG.ApplyKnowledge('AUTEUR:Tester:Tester\nV:0:0','Pirate'))
-  for _,zz in pairs(ZoneGateDB.zones) do if zz.creator=='Mj@Ailleurs' then zz.creator='Tester' end end  C_Timer=nil
+  for _,zz in pairs(ZoneGateDB.zones) do if zz.creator=='Mj@Ailleurs' then zz.creator='Tester' end end
+  C_Timer=nil
+end)
+etape('/oche clean : le joueur repart de zero sur la carte',function()
+  local minuteries={};C_Timer={After=function(_,fn) minuteries[#minuteries+1]=fn end,NewTicker=function() return {Cancel=function() end} end}
+  SlashCmdList=SlashCmdList or {};OmegaHub.SetModuleLoaded=OmegaHub.SetModuleLoaded or function() end
+  ZG:Enable()
+  local z=ZG:CreateZone('Nettoyee');local avant={}
+  for id,zz in pairs(ZoneGateDB.zones) do avant[id]=zz.creator;zz.creator='Autre' end
+  POSE={7000,7000,0,1,0};ZG:Tick();assert(ZG:EstVu(1,7000,7000),'le pas ouvre le brouillard')
+  ZG:MarkLearnedZoneName(z.id);assert(ZG:HasLearnedZoneName(z.id))
+  SlashCmdList.OZONEGATE('clean')
+  assert(not ZG:EstVu(1,7000,7000),'brouillard efface')
+  assert(not ZG:HasLearnedZoneName(z.id),'nom appris efface')
+  for id,c in pairs(avant) do if ZoneGateDB.zones[id] then ZoneGateDB.zones[id].creator=c end end
+  ZG:Disable();C_Timer=nil
 end)
 etape('profils d auteur',function()
   ZoneGateCharDB.profil=nil;local cle,nom=ZG:ProfilActif();assert(cle=='Tester' and nom=='Tester','profil repris au nom du personnage')

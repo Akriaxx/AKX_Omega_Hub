@@ -4462,7 +4462,7 @@ local function Numerotation(cle)
         if zone.creator == cle then
             elements[#elements + 1] = { id = "Z" .. zid, item = zone }
             for pid, place in pairs(zone.places or {}) do
-                elements[#elements + 1] = { id = "S" .. pid, item = place }
+                elements[#elements + 1] = { id = "S" .. zid .. "/" .. pid, item = place }
             end
         end
     end
@@ -4857,6 +4857,20 @@ function ZG:Enable()
         elseif arg=="auras" then
             ZG:SetAurasEnabled(not ZG:AurasEnabled())
         elseif arg=="clean" then
+            -- Le joueur repart de zéro sur la carte (M) : brouillard et noms
+            -- appris de CE personnage. Ce que la fiche d'un auteur dit qu'il
+            -- sait (voir Accorde) revient aussitôt : ce n'est pas à lui de
+            -- l'oublier, c'est à l'auteur.
+            ZG:OublierDecouvertes()
+            -- Silence de chargement : repartir de zéro ne doit pas rejouer la
+            -- bannière, l'action ou l'aura du lieu où l'on se tient.
+            ZG:ResetState()
+            if ZG.SavoirChange then ZG:SavoirChange() end
+            if ZoneGatePanel and ZoneGatePanel.RefreshAll then ZoneGatePanel:RefreshAll() end
+            if ZoneGateRegionMap and ZoneGateRegionMap:IsShown() and ZoneGateRegionMap.Draw then ZoneGateRegionMap:Draw() end
+            OmegaHub.Print("Crossings : carte remise à zéro, brouillard et noms appris effacés. Les noms qu'un MJ vous a appris restent connus.")
+        elseif arg=="cleanthemes" then
+            -- Ancien « /oche clean » : retirer les thèmes de galerie de la bibliothèque.
             local count=ZG.CleanPresetThemes and ZG:CleanPresetThemes() or 0
             OmegaHub.Print(count>0 and (count.." thème(s) de galerie supprimé(s).") or "Bibliothèque déjà propre.")
         else

@@ -108,7 +108,7 @@ ZG:MarkLearnedSubZoneName(crypt.id);ZG:MarkLearnedZoneName(other.id);win:Draw()
 assert(win.title:GetText()=='Secret','a learned region name shows')
 win.canvas.scripts.OnMouseUp(win.canvas,'RightButton')
 assert(win.level=='country' and win.country==country.id and win.follow,'right click: back to the country, following again')
-win.canvas.scripts.OnMouseUp(win.canvas,'RightButton');assert(win.level=='continent','right click on a country: its continent');win:OpenCountry(country.id)
+win.canvas.scripts.OnMouseUp(win.canvas,'RightButton');assert(win.level=='country','a country in no continent and no universe has nothing above it');win:OpenCountry(country.id)
 
 -- Menu : les pays, puis « Sans pays ».
 local items=win.picker.items()
@@ -117,6 +117,24 @@ win.picker.onSelect(items[#items].value);tris,labels=scan()
 assert(win.title:GetText()=='Sans pays' and not win.follow,'a chosen country stops following the player')
 win.picker.onSelect(items[1].value);assert(win.country==country.id and win.follow,'choosing the country where one is follows again')
 
+-- Univers : deux continents de deux mondes ne se melangent jamais.
+local function terre(nom,x)
+  local c=ZG:CreateContinent('C '..nom);local p=ZG:CreateCountry('P '..nom,c.id);local z=ZG:CreateZone('R '..nom,p.id)
+  local l=ZG:CreatePlace(z.id,'L '..nom);local a=ZG:CreateSubZone(z.id,'L '..nom,l.id);a.shape='polygon';a.regionReady=true;a.mapID=1
+  a.points={{x=x,y=x},{x=x+20,y=x},{x=x+20,y=x+20}};return c,p,z
+end
+local cA,pA,zA=terre('Nord',2000);local cB,pB,zB=terre('Sud',3000)
+local uA=ZG:CreateUnivers('Monde A');ZG:AddToUnivers(uA.id,cA.id)
+local uB=ZG:CreateUnivers('Monde B');ZG:AddToUnivers(uB.id,cB.id)
+local function montre(z) for _,x in ipairs(win:Zones()) do if x==z then return true end end end
+for _,it in ipairs(win.pickerContinent.items()) do assert(it.text~='Tout ce que je connais','plus de vue qui melange tout') end
+win:ShowUnivers(uA.id)
+assert(montre(zA) and not montre(zB) and not montre(mine),'un univers ne montre que ce qu il range')
+assert(win.title:GetText()=='Monde A' and win.pickerContinent:GetText()=='Univers · Monde A')
+win:OpenCountry(pB.id);assert(win.univers==uB.id,'le pays dit son univers')
+win.canvas.scripts.OnMouseUp(win.canvas,'RightButton');assert(win.level=='continent' and win.continent==cB.id,'du pays a son continent')
+win.canvas.scripts.OnMouseUp(win.canvas,'RightButton');assert(win.continent==nil and win.univers==uB.id and montre(zB) and not montre(zA),'du continent a son univers')
+win:OpenCountry(country.id)
 -- Ailleurs, sans aucune région sur cette carte.
 map=2;win:ShowCurrent()
 assert(win.empty:IsShown(),'no region: a message instead of a map')
