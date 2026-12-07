@@ -161,9 +161,22 @@ etape('/oche clean : le joueur repart de zero sur la carte',function()
   for id,zz in pairs(ZoneGateDB.zones) do avant[id]=zz.creator;zz.creator='Autre' end
   POSE={7000,7000,0,1,0};ZG:Tick();assert(ZG:EstVu(1,7000,7000),'le pas ouvre le brouillard')
   ZG:MarkLearnedZoneName(z.id);assert(ZG:HasLearnedZoneName(z.id))
+  -- Un lieu que la fiche du MJ m'apprend : ouvert sur la carte.
+  local function lieuConnu(nom,x)
+    z.creator='Tester';local l=ZG:CreatePlace(z.id,nom);local a=ZG:GetPlaceAreas(l.id)[1].sub;z.creator='Autre'
+    a.points={{x=x,y=x},{x=x+30,y=x},{x=x+30,y=x+30},{x=x,y=x+30}};a.regionReady=true;a.mapID=1
+    l.grantedTo,l.listeConnaissances={Tester=true},true;return l
+  end
+  lieuConnu('Connu du MJ',8000);ZG:SavoirChange();ZG:PreparerBrouillard(1)
+  assert(ZG:EstVu(1,8015,8015),'le lieu appris s ouvre')
+  POSE={0,-9000,0,1,0} -- loin de tout, pour que le pas suivant n'ouvre rien
   SlashCmdList.OZONEGATE('clean')
   assert(not ZG:EstVu(1,7000,7000),'brouillard efface')
   assert(not ZG:HasLearnedZoneName(z.id),'nom appris efface')
+  ZG:PreparerBrouillard(1)
+  assert(not ZG:EstVu(1,8015,8015),'apres clean, meme un lieu de la fiche du MJ reste dans le brouillard')
+  lieuConnu('Appris ensuite',8100);ZG:SavoirChange();ZG:PreparerBrouillard(1)
+  assert(ZG:EstVu(1,8115,8115) and not ZG:EstVu(1,8015,8015),'ce que le MJ apprend ensuite s ouvre, le reste non')
   for id,c in pairs(avant) do if ZoneGateDB.zones[id] then ZoneGateDB.zones[id].creator=c end end
   ZG:Disable();C_Timer=nil
 end)

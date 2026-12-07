@@ -3216,6 +3216,26 @@ local function DevoilerLieuxConnus(mapID, state)
     end
 end
 
+-- /oche clean : la carte repart vraiment vide. Les lieux qu'on connaît
+-- encore (la fiche d'un MJ) sont notés « déjà ouverts » SANS les ouvrir :
+-- ils restent dans le brouillard, et seul ce qu'un MJ apprendra ENSUITE
+-- s'ouvrira de nouveau (8 décembre 2026).
+function ZG:TenirLieuxConnusCaches()
+    local p = SavoirPourEcrire()
+    p.lieuxDevoiles = {}
+    for _, zone in pairs(EnsureDB().zones) do
+        for _, place in pairs(zone.places or {}) do
+            if not place.pourRegion and ZG:KnowsPlaceName(place) then
+                for _, entry in ipairs(ZG:GetPlaceAreas(place.id)) do
+                    local sub = entry.sub
+                    if sub.points and #sub.points >= 3 then p.lieuxDevoiles[sub.id] = Empreinte(sub) end
+                end
+            end
+        end
+    end
+    for k in pairs(dejaDevoile) do dejaDevoile[k] = nil end
+end
+
 -- À appeler quand ce que le joueur sait change : la carte réouvre alors
 -- les lieux connus (voir DevoilerLieuxConnus).
 function ZG:SavoirChange()
@@ -4858,17 +4878,19 @@ function ZG:Enable()
             ZG:SetAurasEnabled(not ZG:AurasEnabled())
         elseif arg=="clean" then
             -- Le joueur repart de zéro sur la carte (M) : brouillard et noms
-            -- appris de CE personnage. Ce que la fiche d'un auteur dit qu'il
-            -- sait (voir Accorde) revient aussitôt : ce n'est pas à lui de
-            -- l'oublier, c'est à l'auteur.
+            -- appris de CE personnage, et la carte reste noire, même sur les
+            -- lieux que la fiche d'un MJ lui apprend (voir
+            -- TenirLieuxConnusCaches). Les NOMS de cette fiche restent
+            -- connus : ce n'est pas au joueur de les oublier, c'est au MJ.
             ZG:OublierDecouvertes()
+            ZG:TenirLieuxConnusCaches()
             -- Silence de chargement : repartir de zéro ne doit pas rejouer la
             -- bannière, l'action ou l'aura du lieu où l'on se tient.
             ZG:ResetState()
             if ZG.SavoirChange then ZG:SavoirChange() end
             if ZoneGatePanel and ZoneGatePanel.RefreshAll then ZoneGatePanel:RefreshAll() end
             if ZoneGateRegionMap and ZoneGateRegionMap:IsShown() and ZoneGateRegionMap.Draw then ZoneGateRegionMap:Draw() end
-            OmegaHub.Print("Crossings : carte remise à zéro, brouillard et noms appris effacés. Les noms qu'un MJ vous a appris restent connus.")
+            OmegaHub.Print("Crossings : carte remise à zéro. Les noms qu'un MJ vous a appris restent connus, mais leurs lieux ne se rouvrent qu'en y passant.")
         elseif arg=="cleanthemes" then
             -- Ancien « /oche clean » : retirer les thèmes de galerie de la bibliothèque.
             local count=ZG.CleanPresetThemes and ZG:CleanPresetThemes() or 0
